@@ -3,35 +3,32 @@ const precache = self.PRECACHE;
 const assets = new Set(self.ASSETS);
 const cacheName = 'files';
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    (async () => {
-      const cache = await caches.open(cacheName);
-      const known = new Set((await cache.keys()).map(({ url }) => new URL(url).pathname));
-      // Hashed files never change, so only new ones are downloaded.
-      await Promise.all(
-        precache.filter((path) => !known.has(path) || !path.startsWith('/_astro/')).map(async (path) => {
-          const response = await fetch(path, { cache: 'no-cache' });
-          if (response.ok) await cache.put(path, isolated(response));
-        }),
-      );
-      await self.skipWaiting();
-    })(),
-  );
+// Taking over comes first, because threads only work on pages that pass through here.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+
+// Pages ask for the rest once they have loaded.
+self.addEventListener('message', (event) => {
+  if (event.data === 'precache') event.waitUntil(update());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      const cache = await caches.open(cacheName);
-      for (const request of await cache.keys()) {
-        const { pathname } = new URL(request.url);
-        if (pathname.startsWith('/_astro/') && !assets.has(pathname)) await cache.delete(request);
-      }
-      await self.clients.claim();
-    })(),
+/** Stores the files of this build and drops those of older ones. */
+async function update() {
+  const cache = await caches.open(cacheName);
+  const build = self.ASSETS.join();
+  const stored = await cache.match('/build');
+  if ((await stored?.text()) === build) return;
+  const known = new Set((await cache.keys()).map(({ url }) => new URL(url).pathname));
+  // Hashed files never change, so only new ones are downloaded.
+  await Promise.all(
+    precache.filter((path) => !known.has(path) || !path.startsWith('/_astro/')).map(async (path) => {
+      const response = await fetch(path, { cache: 'no-cache' });
+      if (response.ok) await cache.put(path, isolated(response));
+    }),
   );
-});
+  for (const path of known) if (path.startsWith('/_astro/') && !assets.has(path)) await cache.delete(path);
+  await cache.put('/build', new Response(build));
+}
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;

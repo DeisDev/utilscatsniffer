@@ -4,6 +4,7 @@
   import { rename } from '../lib/files';
   import { t } from '../lib/i18n';
   import type { Job } from '../lib/jobs.svelte';
+  import { reloadOnce } from '../lib/isolation';
   import { videos as list } from '../lib/lists';
   import { videoFormats, videoHeights, type VideoResult } from '../lib/video-options';
   import FileJobs from './FileJobs.svelte';
@@ -17,16 +18,9 @@
   let slow = $state(false);
 
   onMount(() => {
-    // The service worker that allows threads only takes effect from the second page load.
+    // Only happens when the page was in use before its first reload was due.
     if (crossOriginIsolated) return;
-    navigator.serviceWorker?.ready.then(() => {
-      if (!list.jobs.length && !sessionStorage.getItem('reloaded')) {
-        sessionStorage.setItem('reloaded', '1');
-        location.reload();
-      } else {
-        slow = true;
-      }
-    });
+    navigator.serviceWorker?.ready.then(() => (slow = list.jobs.length > 0 || !reloadOnce()));
   });
 
   const nameFor = (job: Job<VideoResult, Range>) => rename(job.file.name, job.result?.format ?? o.format);
