@@ -28,10 +28,21 @@
   --ui: W95FA, 'Microsoft Sans Serif', Tahoma, Arial, sans-serif;
   --mono: 'Courier New', monospace;
   --control: 1.75rem;
+  --gap: .75rem;
+  /* Height for lists and previews that leaves the page header in view. */
+  --view: clamp(20rem, 100vh - 21rem, 64rem);
   background: #008080;
   color: var(--ink);
   font-family: var(--ui);
   line-height: 1.4;
+}
+
+/* Big screens get more room around everything. */
+@media (min-width: 90rem) {
+  :root {
+    --control: 2rem;
+    --gap: 1rem;
+  }
 }
 
 @media (pointer: coarse) {
@@ -51,6 +62,12 @@ body {
   padding: clamp(.375rem, 2vw, 1.5rem) clamp(.375rem, 2vw, 1.25rem);
   min-block-size: 100vh;
   font-size: .9375rem;
+}
+
+@media (min-width: 90rem) {
+  body {
+    font-size: 1rem;
+  }
 }
 
 h1, h2, h3, p, ul, ol, dl, dd, figure {
@@ -118,7 +135,7 @@ a:hover {
 }
 
 .site-shell {
-  max-inline-size: 72rem;
+  max-inline-size: 160rem;
   margin-inline: auto;
   padding: 4px;
   background: var(--silver);
@@ -217,7 +234,7 @@ main {
 }
 
 .panel-body {
-  padding: .75rem;
+  padding: var(--gap);
 }
 
 .sunken {
@@ -541,7 +558,7 @@ progress::-moz-progress-bar {
 }
 
 .tab-panel {
-  padding: .75rem;
+  padding: var(--gap);
   box-shadow: var(--raised);
 }
 
@@ -637,19 +654,19 @@ progress::-moz-progress-bar {
 
 .tool-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 19rem;
+  grid-template-columns: minmax(0, 1fr) clamp(19rem, 22vw, 26rem);
   align-items: start;
-  gap: .75rem;
+  gap: var(--gap);
 }
 
 .tool-main, .tool-options {
   display: grid;
-  gap: .75rem;
+  gap: var(--gap);
   min-inline-size: 0;
 }
 
 .tool-options {
-  gap: .5rem;
+  gap: calc(var(--gap) * .7);
 }
 
 @media (max-width: 56rem) {
