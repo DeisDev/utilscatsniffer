@@ -113,7 +113,7 @@
     "fastUnsupported": "Your browser can’t encode this video with its own encoder. Set Encoder to Best quality.",
     "password": "This file needs a password.",
     "wrongPassword": "That password is wrong.",
-    "lockedRar": "RAR archives with a password can’t be opened here.",
+    "volume": "This is one part of a split archive. Split archives can’t be opened here.",
     "archive": "This archive is damaged or not a supported format.",
     "unknown": "Something went wrong: {detail}"
   },
@@ -435,6 +435,7 @@
       "archiveRead": "Opening archives",
       "archiveWrite": "Writing archives",
       "hashes": "Checksums",
+      "rarRead": "Opening RAR archives",
       "site": "Building this site",
       "font": "Text",
       "icons": "Icons",

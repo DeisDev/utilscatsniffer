@@ -54,6 +54,17 @@ test('converts video with threads', async ({ page }) => {
   expect(bytes.subarray(4, 8).toString()).toBe('ftyp');
 });
 
+async function unlocks(page: Page) {
+  const password = page.getByRole('dialog').getByLabel('Password');
+  await password.fill('dog');
+  await password.press('Enter');
+  await expect(page.getByRole('dialog')).toContainText('That password is wrong.');
+  await password.fill('cat');
+  await password.press('Enter');
+  const { bytes } = await download(page, /^Save .*tone\.ogg$/);
+  expect(bytes.equals(await readFile(fixture('tone.ogg')))).toBe(true);
+}
+
 for (const format of ['zip', '7z']) {
   test(`makes and opens a ${format} archive with a password`, async ({ page }) => {
     await open(page, 'archives', fixture('picture.png'), fixture('tone.ogg'));
@@ -67,16 +78,16 @@ for (const format of ['zip', '7z']) {
       .locator('input[type=file]')
       .first()
       .setInputFiles({ name: archive.name, mimeType: 'application/octet-stream', buffer: archive.bytes });
-    const password = page.getByRole('dialog').getByLabel('Password');
-    await password.fill('dog');
-    await password.press('Enter');
-    await expect(page.getByRole('dialog')).toContainText('That password is wrong.');
-    await password.fill('cat');
-    await password.press('Enter');
-    const { bytes } = await download(page, 'Save tone.ogg');
-    expect(bytes.equals(await readFile(fixture('tone.ogg')))).toBe(true);
+    await unlocks(page);
   });
 }
+
+test('opens a RAR archive with a password', async ({ page }) => {
+  await open(page, 'archives');
+  await page.getByRole('tab', { name: 'Open' }).click();
+  await choose(page, fixture('locked.rar'));
+  await unlocks(page);
+});
 
 test('makes a PDF from a picture', async ({ page }) => {
   await open(page, 'pdf', fixture('picture.png'));

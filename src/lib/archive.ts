@@ -1,5 +1,4 @@
 import type { ArchiveOptions, ArchiveWorker } from '../workers/archive.worker';
-import { extension } from './files';
 import { CodedError, Pool, type CallOptions } from './rpc';
 
 const pool = new Pool<ArchiveWorker>(
@@ -24,10 +23,11 @@ export interface OpenArchive {
 /** Lists an archive. Throws `password` or `wrongPassword` when it is locked. */
 export async function openArchive(file: File, password: string): Promise<OpenArchive> {
   const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-  const is7z = String.fromCharCode(...head) === '7z\xbc\xaf';
-  const archive = is7z ? await open7z(file, password) : await openOther(file, password);
+  const signature = String.fromCharCode(...head);
+  const open = signature === '7z\xbc\xaf' || signature === 'Rar!' ? openOurs : openOther;
+  const archive = await open(file, password);
   // Most formats list their contents even with a wrong password, so try the smallest file.
-  const probe = password && archive.entries.filter((entry) => entry.size > 0).sort((a, b) => a.size - b.size)[0];
+  const probe = password && (archive.entries.filter((entry) => entry.size > 0).sort((a, b) => a.size - b.size)[0] ?? archive.entries[0]);
   if (probe) {
     try {
       await archive.extract(probe.path);
@@ -39,15 +39,16 @@ export async function openArchive(file: File, password: string): Promise<OpenArc
   return archive;
 }
 
-async function open7z(file: File, password: string): Promise<OpenArchive> {
+/** libarchive cannot decrypt 7z and RAR, so our own module reads those. */
+async function openOurs(file: File, password: string): Promise<OpenArchive> {
   return {
-    entries: await pool.call('list7z', [file, password]),
+    entries: await pool.call('list', [file, password]),
     async extract(path) {
-      const [found] = await pool.call('extract7z', [file, password, path]);
+      const [found] = await pool.call('extract', [file, password, path]);
       if (!found) throw new CodedError('archive');
       return found.blob;
     },
-    extractAll: (onProgress) => pool.call('extract7z', [file, password], { onProgress }),
+    extractAll: (onProgress) => pool.call('extract', [file, password], { onProgress }),
     close() {},
   };
 }
@@ -62,7 +63,7 @@ async function openOther(file: File, password: string): Promise<OpenArchive> {
   const fail = (error: unknown) => new CodedError(password ? 'wrongPassword' : 'archive', String(error));
   try {
     if (password) await archive.usePassword(password);
-    else if (await archive.hasEncryptedData()) throw new CodedError(extension(file.name) === 'rar' ? 'lockedRar' : 'password');
+    else if (await archive.hasEncryptedData()) throw new CodedError('password');
     const list: { file: { name: string; size: number; extract(): Promise<File> }; path: string }[] = await archive.getFilesArray();
     if (!list.length) throw new CodedError('archive');
     const files = new Map(list.map(({ file: entry, path }) => [path + entry.name, entry]));

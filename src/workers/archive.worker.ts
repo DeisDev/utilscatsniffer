@@ -1,5 +1,5 @@
 import { CodedError, serve, type Context } from '../lib/rpc';
-import initArchive, { ArchiveWriter, SevenZipReader } from '../wasm/archive/archive.js';
+import initArchive, { ArchiveWriter, RarReader, SevenZipReader } from '../wasm/archive/archive.js';
 import wasmUrl from '../wasm/archive/archive_bg.wasm?url';
 
 export interface ArchiveOptions {
@@ -12,22 +12,23 @@ let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= initArchive({ module_or_path: wasmUrl }));
 const reader = new FileReaderSync();
 
-let opened: { file: File; password: string; archive: SevenZipReader } | undefined;
+let opened: { file: File; password: string; archive: SevenZipReader | RarReader } | undefined;
 
 /** Keeps the archive open, because files are usually taken from it one by one. */
-async function sevenZip(file: File, password: string): Promise<SevenZipReader> {
+async function unlock(file: File, password: string): Promise<SevenZipReader | RarReader> {
   await load();
   if (opened?.file.name !== file.name || opened.file.size !== file.size || opened.file.lastModified !== file.lastModified || opened.password !== password) {
     opened?.archive.free();
     opened = undefined;
     const read = (from: number, to: number) => new Uint8Array(reader.readAsArrayBuffer(file.slice(from, to)));
-    opened = { file, password, archive: new SevenZipReader(read, file.size, password) };
+    const Reader = String.fromCharCode(...read(0, 4)) === 'Rar!' ? RarReader : SevenZipReader;
+    opened = { file, password, archive: new Reader(read, file.size, password) };
   }
   return opened.archive;
 }
 
 /** The Rust module reports error codes as messages. */
-const coded = (error: unknown) => (error instanceof Error && /^(password|wrongPassword|archive)$/.test(error.message) ? new CodedError(error.message) : error);
+const coded = (error: unknown) => (error instanceof Error && /^(password|wrongPassword|volume|memory|archive)$/.test(error.message) ? new CodedError(error.message) : error);
 
 const handlers = serve({
   async create(context: Context, files: { path: string; file: File }[], options: ArchiveOptions): Promise<Blob> {
@@ -49,9 +50,9 @@ const handlers = serve({
     return new Blob(parts, { type: 'application/octet-stream' });
   },
 
-  async list7z(_: Context, file: File, password: string): Promise<{ path: string; size: number }[]> {
+  async list(_: Context, file: File, password: string): Promise<{ path: string; size: number }[]> {
     try {
-      const archive = await sevenZip(file, password);
+      const archive = await unlock(file, password);
       const sizes = archive.sizes();
       return archive.paths().map((path, i) => ({ path, size: sizes[i]! }));
     } catch (error) {
@@ -60,11 +61,11 @@ const handlers = serve({
   },
 
   /** Unpacks one path, or everything when there is none. */
-  async extract7z(context: Context, file: File, password: string, path?: string): Promise<{ path: string; blob: Blob }[]> {
+  async extract(context: Context, file: File, password: string, path?: string): Promise<{ path: string; blob: Blob }[]> {
     const files: { path: string; blob: Blob }[] = [];
     let parts: BlobPart[] = [];
     try {
-      const archive = await sevenZip(file, password);
+      const archive = await unlock(file, password);
       const total = archive.sizes().reduce((sum, size) => sum + size, 0) || 1;
       let done = 0;
       archive.extract(path, (name: string, bytes?: Uint8Array<ArrayBuffer>) => {

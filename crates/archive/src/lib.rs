@@ -1,11 +1,13 @@
-//! Writes archives and reads 7z. Other formats are read by libarchive, which
-//! knows many more but cannot decrypt 7z.
+//! Writes archives and reads 7z and RAR. Other formats are read by libarchive,
+//! which knows many more but cannot decrypt these two.
 
+use std::cell::RefCell;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use flate2::{Compression, write::GzEncoder};
 use js_sys::{Function, Uint8Array};
 use lzma_rust2::{XzOptions, XzWriter};
+use rars::{ArchiveReadOptions, ErrorKind, ExtractionDecision, filename::LegacyNameEncoding};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveReader, ArchiveWriter as SevenZip, EncoderConfiguration, Error, NtTime, Password,
     encoder_options::{AesEncoderOptions, Lzma2Options},
@@ -56,6 +58,9 @@ struct Source {
     size: u64,
     window: Cursor<Vec<u8>>,
 }
+
+// SAFETY: `rars` asks for `Send`, but this module is built without threads.
+unsafe impl Send for Source {}
 
 impl Read for Source {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
@@ -296,4 +301,117 @@ impl SevenZipReader {
     fn files(&self) -> impl Iterator<Item = &ArchiveEntry> {
         self.inner.archive().files.iter().filter(|file| !file.is_directory)
     }
+}
+
+fn rar_code(error: rars::Error, password: &str) -> JsError {
+    JsError::new(match error.kind() {
+        ErrorKind::PasswordRequired => "password",
+        ErrorKind::BadPassword => "wrongPassword",
+        // Old archives cannot tell a wrong password from damage.
+        ErrorKind::ChecksumMismatch | ErrorKind::InvalidArchive if !password.is_empty() => "wrongPassword",
+        ErrorKind::ResourceLimit => "memory",
+        _ => "archive",
+    })
+}
+
+/// Passes unpacked bytes on as `emit(path, bytes)`.
+struct Member {
+    path: JsValue,
+    emit: Function,
+}
+
+impl Write for Member {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.emit
+            .call2(&JsValue::NULL, &self.path, &Uint8Array::from(bytes))
+            .map_err(|_| std::io::Error::other("output failed"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+pub struct RarReader {
+    inner: rars::Archive,
+    password: String,
+    encoding: Option<LegacyNameEncoding>,
+    files: Vec<(String, u64)>,
+}
+
+#[wasm_bindgen]
+impl RarReader {
+    #[wasm_bindgen(constructor)]
+    pub fn new(read: Function, size: f64, password: String) -> Result<RarReader, JsError> {
+        let source = Source { read, at: 0, size: size as u64, window: Cursor::new(Vec::new()) };
+        let inner = rars::ArchiveReader::read_reader_with_options(source, rar_options(&password))
+            .map_err(|error| rar_code(error, &password))?;
+        if inner.is_volume() {
+            return Err(JsError::new("volume"));
+        }
+        let members = || inner.members().filter(|member| is_file(member));
+        if password.is_empty() && members().any(|member| member.meta.is_encrypted) {
+            return Err(JsError::new("password"));
+        }
+        let encoding = inner.detect_legacy_name_encoding();
+        let files = members()
+            .map(|member| (rar_path(encoding, &member), member.meta.unpacked_size))
+            .collect();
+        Ok(RarReader { inner, password, encoding, files })
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    pub fn sizes(&self) -> Vec<f64> {
+        self.files.iter().map(|(_, size)| *size as f64).collect()
+    }
+
+    /// Works like `SevenZipReader::extract`.
+    pub fn extract(&mut self, path: Option<String>, emit: &Function) -> Result<(), JsError> {
+        let current = RefCell::new(None::<JsValue>);
+        let finish = || match current.take() {
+            Some(name) => emit.call2(&JsValue::NULL, &name, &JsValue::UNDEFINED).map(|_| ()),
+            None => Ok(()),
+        };
+        let mut found = false;
+        self.inner
+            .extract_with_control(rar_options(&self.password), |member| {
+                if found && path.is_some() {
+                    return Ok(ExtractionDecision::Stop);
+                }
+                let name = rar_path(self.encoding, member);
+                if !is_file(member) || path.as_ref().is_some_and(|path| *path != name) {
+                    return Ok(ExtractionDecision::Skip);
+                }
+                finish().map_err(|_| std::io::Error::other("output failed"))?;
+                found = true;
+                let name = JsValue::from_str(&name);
+                current.replace(Some(name.clone()));
+                Ok(ExtractionDecision::Extract(Box::new(Member { path: name, emit: emit.clone() })))
+            })
+            .map_err(|error| rar_code(error, &self.password))?;
+        finish().map_err(|_| JsError::new("archive"))
+    }
+}
+
+fn rar_options(password: &str) -> ArchiveReadOptions<'_> {
+    let password = (!password.is_empty()).then_some(password.as_bytes());
+    // Bigger dictionaries do not fit in the memory a page can use.
+    ArchiveReadOptions::with_optional_password(password).with_max_rar50_dictionary_bytes(1 << 30)
+}
+
+fn is_file(member: &rars::ArchiveMember) -> bool {
+    !member.meta.is_directory && !member.meta.is_redirection
+}
+
+fn rar_path(encoding: Option<LegacyNameEncoding>, member: &rars::ArchiveMember) -> String {
+    let name = member
+        .decoded_name(encoding)
+        .map_or_else(|_| member.meta.name_lossy(), |name| String::from_utf8_lossy(&name).into_owned());
+    // Windows versions of RAR 4 and older store backslashes.
+    if member.meta.family == rars::ArchiveFamily::Rar50Plus { name } else { name.replace('\\', "/") }
 }
