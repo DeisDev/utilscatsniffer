@@ -1,0 +1,87 @@
+---
+import HomeDrop from '../components/HomeDrop.svelte';
+import Page from '../layouts/Page.astro';
+import { t } from '../lib/i18n';
+import { tools } from '../lib/tools';
+---
+
+<Page title={t('home.title')} description={t('home.description')}>
+  <h1><span>{t('home.welcome')}</span> {t('home.heading')}</h1>
+  <p class="intro">{t('home.intro')}</p>
+  <HomeDrop client:load />
+  <section class="panel" aria-labelledby="all-tools">
+    <h2 class="panel-title" id="all-tools">{t('home.tools')}</h2>
+    <ul class="sunken">
+      {tools.map(({ id, icon }) => (
+        <li>
+          <a href={`/${id}`}>
+            <img src={`/silk/${icon}.png`} width="32" height="32" alt="" />
+            <span><strong>{t(`tools.${id}.name`)}</strong><br />{t(`tools.${id}.short`)}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
+</Page>
+
+<style>
+  h1 {
+    font-size: clamp(1.75rem, 5vw, 2.5rem);
+    line-height: 1.1;
+  }
+
+  h1 span {
+    font-weight: normal;
+  }
+
+  .intro {
+    margin-block: .4rem 1rem;
+    font-size: 1.0625rem;
+  }
+
+  section {
+    margin-block-start: 1rem;
+  }
+
+  ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: 2px;
+    padding: .5rem;
+  }
+
+  @media (min-width: 90rem) {
+    ul {
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    li img {
+      inline-size: 48px;
+      block-size: 48px;
+    }
+
+    li a {
+      font-size: 1.125rem;
+    }
+  }
+
+  li a {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    block-size: 100%;
+    padding: .6rem;
+    color: black;
+    text-decoration: none;
+  }
+
+  li a:hover,
+  li a:focus-visible {
+    background: var(--navy);
+    color: white;
+  }
+
+  img {
+    image-rendering: pixelated;
+  }
+</style>

@@ -1,0 +1,28 @@
+---
+import type { Tool } from '../lib/files';
+import { t } from '../lib/i18n';
+import { tools } from '../lib/tools';
+import Page from './Page.astro';
+
+const { id } = Astro.props as { id: Tool };
+const { icon } = tools.find((tool) => tool.id === id)!;
+---
+
+<Page title={t(`tools.${id}.title`)} description={t(`tools.${id}.description`)}>
+  <section class="panel">
+    <h1 class="panel-title">
+      <img class="icon" src={`/silk/${icon}.png`} width="16" height="16" alt="" />
+      {t(`tools.${id}.title`)}
+    </h1>
+    <div class="panel-body">
+      <p class="intro">{t(`tools.${id}.description`)}</p>
+      <slot />
+    </div>
+  </section>
+</Page>
+
+<style>
+  .intro {
+    margin-block-end: .75rem;
+  }
+</style>

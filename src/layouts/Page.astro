@@ -1,0 +1,67 @@
+---
+import { ClientRouter } from 'astro:transitions';
+import { locale, t } from '../lib/i18n';
+import { tools } from '../lib/tools';
+import '../style.css';
+
+interface Props {
+  title: string;
+  description?: string;
+  /** Leaves the page out of search results. */
+  hidden?: boolean;
+}
+const { title, description, hidden } = Astro.props;
+const path = Astro.url.pathname.replace(/(\/index)?(\.html)?$/, '') || '/';
+const url = new URL(path, Astro.site);
+const pages = [
+  { href: '/', icon: 'house', name: t('site.home') },
+  ...tools.map(({ id, icon }) => ({ href: `/${id}`, icon, name: t(`tools.${id}.name`) })),
+];
+---
+
+<!doctype html>
+<html lang={locale} transition:animate="none">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{`${title} | ${t('site.name')}`}</title>
+    {description && <meta name="description" content={description} />}
+    {hidden ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+    <meta name="theme-color" content="#008080" />
+    <meta property="og:title" content={title} />
+    {description && <meta property="og:description" content={description} />}
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={new URL('/favicon.jpg', Astro.site)} />
+    <link rel="icon" href="/favicon.jpg" type="image/jpeg" />
+    <link rel="preload" href="/fonts/w95fa.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/w95fa-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <ClientRouter fallback="swap" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">{t('site.skip')}</a>
+    <div class="site-shell">
+      <header class="masthead"><a href="/">{t('site.name')}</a></header>
+      <nav class="site-nav" aria-label={t('site.navigation')}>
+        {pages.map(({ href, icon, name }) => (
+          <a href={href} aria-current={href === path ? 'page' : undefined}>
+            <img class="icon" src={`/silk/${icon}.png`} width="16" height="16" alt="" />
+            {name}
+          </a>
+        ))}
+      </nav>
+      <main id="main" tabindex="-1">
+        <noscript><p class="note">{t('site.noscript')}</p></noscript>
+        <slot />
+      </main>
+      <footer class="site-footer">
+        <a href="https://catsniffer.com">{t('site.parent')}</a>
+        <span>{t('site.offline')}</span>
+        <a href="/credits">{t('site.credits')}</a>
+      </footer>
+    </div>
+    <script>
+      if (import.meta.env.PROD) void navigator.serviceWorker?.register('/sw.js');
+    </script>
+  </body>
+</html>

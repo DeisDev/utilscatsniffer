@@ -1,0 +1,75 @@
+---
+import Page from '../layouts/Page.astro';
+import { t, type Key } from '../lib/i18n';
+
+const source = 'https://github.com/DeisDev/utilscatsniffer';
+
+type Row = [name: string, url: string, use: string, license: string];
+const software: Row[] = [
+  ['FFmpeg, x264, libvpx (ffmpeg.wasm)', 'https://github.com/ffmpegwasm/ffmpeg.wasm', 'video', 'GPL-2.0-or-later'],
+  ['Mediabunny', 'https://mediabunny.dev/', 'fastVideo', 'MPL-2.0'],
+  ['jSquash', 'https://github.com/jamsinclair/jSquash', 'images', 'Apache-2.0'],
+  ['libheif', 'https://github.com/catdad-experiments/libheif-js', 'heic', 'LGPL-3.0'],
+  ['libimagequant', 'https://github.com/ImageOptim/libimagequant', 'palettes', 'GPL-3.0-or-later'],
+  ['image', 'https://github.com/image-rs/image', 'otherImages', 'MIT / Apache-2.0'],
+  ['fast_image_resize', 'https://github.com/cykooz/fast_image_resize', 'resize', 'MIT / Apache-2.0'],
+  ['LAME, libvorbis (wasm-media-encoders)', 'https://github.com/arseneyr/wasm-media-encoders', 'mp3', 'LGPL-2.0 / BSD-3-Clause / MIT'],
+  ['Symphonia', 'https://github.com/pdeljanov/Symphonia', 'audioRead', 'MPL-2.0'],
+  ['unsafe-libopus', 'https://github.com/DCNick3/unsafe-libopus', 'opus', 'BSD-3-Clause'],
+  ['flacenc', 'https://github.com/yotarok/flacenc-rs', 'flac', 'Apache-2.0'],
+  ['Rubato', 'https://github.com/HEnquist/rubato', 'resample', 'MIT'],
+  ['ebur128', 'https://github.com/sdroege/ebur128', 'loudness', 'MIT'],
+  ['Lofty', 'https://github.com/Serial-ATA/lofty-rs', 'tags', 'MIT / Apache-2.0'],
+  ['pdf-lib', 'https://github.com/cantoo-scribe/pdf-lib', 'pdfEdit', 'MIT'],
+  ['PDF.js', 'https://mozilla.github.io/pdf.js/', 'pdfShow', 'Apache-2.0'],
+  ['libarchive.js', 'https://github.com/nika-begiashvili/libarchivejs', 'archiveRead', 'MIT / BSD-2-Clause'],
+  ['zip, sevenz-rust2, lzma-rust2, fflate', 'https://github.com/zip-rs/zip2', 'archiveWrite', 'MIT / Apache-2.0'],
+  ['RustCrypto, BLAKE3, xxhash-rust, crc32fast', 'https://github.com/RustCrypto/hashes', 'hashes', 'MIT / Apache-2.0 / CC0-1.0 / BSL-1.0'],
+  ['Astro', 'https://astro.build', 'site', 'MIT'],
+  ['Svelte', 'https://svelte.dev', 'site', 'MIT'],
+];
+const artwork: Row[] = [
+  ['W95FA', 'https://fontsarena.com/w95fa-by-fontsarena/', 'font', 'OFL-1.1'],
+  ['Silk, Mark James', 'http://www.famfamfam.com/lab/icons/silk/', 'icons', 'CC BY 2.5'],
+  ['98.css, Jordan Scales', 'https://github.com/jdan/98.css', 'controls', 'MIT'],
+];
+---
+
+<Page title={t('credits.title')} description={t('credits.description')}>
+  <section class="panel">
+    <h1 class="panel-title">{t('credits.title')}</h1>
+    <div class="panel-body">
+      <p>{t('credits.intro')} <a href={source}>{t('credits.source')}</a></p>
+      {[{ title: t('credits.software'), rows: software }, { title: t('credits.artwork'), rows: artwork }].map(({ title, rows }) => (
+        <h2>{title}</h2>
+        <div class="list" tabindex="0" role="region" aria-label={title}>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{t('credits.project')}</th>
+                <th scope="col">{t('credits.use')}</th>
+                <th scope="col">{t('credits.license')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(([name, url, use, license]) => (
+                <tr>
+                  <th scope="row"><a href={url}>{name}</a></th>
+                  <td>{t(`credits.uses.${use}` as Key)}</td>
+                  <td>{license}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  </section>
+</Page>
+
+<style>
+  h2 {
+    margin-block: 1rem .35rem;
+    font-size: 1.0625rem;
+  }
+</style>

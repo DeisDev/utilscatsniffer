@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://utils.catsniffer.com/sitemap.xml

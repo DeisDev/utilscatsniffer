@@ -1,0 +1,31 @@
+---
+import { Image } from 'astro:assets';
+import kitty from '../assets/larry.jpg';
+import Page from '../layouts/Page.astro';
+import { t } from '../lib/i18n';
+---
+
+<Page title={t('notFound.title')} hidden>
+  <section class="panel">
+    <h1 class="panel-title">{t('notFound.title')}</h1>
+    <div class="panel-body">
+      <p>{t('notFound.text')}</p>
+      <Image src={kitty} width={360} format="webp" alt={t('notFound.cat')} />
+      <a href="/">{t('notFound.home')}</a>
+    </div>
+  </section>
+</Page>
+
+<style>
+  .panel-body {
+    display: grid;
+    justify-items: center;
+    gap: .75rem;
+  }
+
+  img {
+    max-inline-size: 100%;
+    block-size: auto;
+    border: 2px inset white;
+  }
+</style>
