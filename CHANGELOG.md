@@ -1,0 +1,16 @@
+# Changelog
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Convert, resize and compress images, with a quality or a file size to aim for.
+- Compress GIFs, and make them from videos or pictures.
+- Convert audio, and trim it or change its volume, sample rate and bit depth.
+- Convert, trim and compress video.
+- Merge, split, rotate, compress and lock PDFs, and turn pages into pictures.
+- Create ZIP, 7z and TAR archives, and open those, RAR and more.
+- Calculate checksums and verify files with them.
+- Tools you've used also work offline.
