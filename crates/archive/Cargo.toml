@@ -13,7 +13,7 @@ flate2 = "1.2.0"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3.108"
 lzma-rust2 = "0.27.0"
-sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["compress", "aes256_wasm"] }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["compress", "aes256_wasm", "bzip2", "deflate", "ppmd"] }
 tar = "0.4.47"
 wasm-bindgen = "0.2.131"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2", "aes-crypto"] }

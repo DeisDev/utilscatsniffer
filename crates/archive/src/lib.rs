@@ -1,12 +1,13 @@
-//! Writes archives. Reading is left to libarchive, which knows far more formats.
+//! Writes archives and reads 7z. Other formats are read by libarchive, which
+//! knows many more but cannot decrypt 7z.
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use flate2::{Compression, write::GzEncoder};
 use js_sys::{Function, Uint8Array};
 use lzma_rust2::{XzOptions, XzWriter};
 use sevenz_rust2::{
-    ArchiveEntry, ArchiveWriter as SevenZip, EncoderConfiguration, NtTime,
+    ArchiveEntry, ArchiveReader, ArchiveWriter as SevenZip, EncoderConfiguration, Error, NtTime, Password,
     encoder_options::{AesEncoderOptions, Lzma2Options},
 };
 use wasm_bindgen::prelude::*;
@@ -71,6 +72,27 @@ impl Read for Source {
             self.at = end;
         }
         self.window.read(out)
+    }
+}
+
+impl Seek for Source {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let unread = self.window.get_ref().len() as u64 - self.window.position();
+        let position = self.at - unread;
+        let target = match to {
+            SeekFrom::Start(target) => Some(target),
+            SeekFrom::Current(by) => position.checked_add_signed(by),
+            SeekFrom::End(by) => self.size.checked_add_signed(by),
+        }
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let start = self.at - self.window.get_ref().len() as u64;
+        if (start..=self.at).contains(&target) {
+            self.window.set_position(target - start);
+        } else {
+            self.at = target;
+            self.window = Cursor::new(Vec::new());
+        }
+        Ok(target)
     }
 }
 
@@ -200,4 +222,78 @@ fn append<W: Write>(
     header.set_mode(0o644);
     header.set_mtime((modified / 1000.0).max(0.0) as u64);
     tar.append_data(&mut header, path, source).map_err(err)
+}
+
+/// Error messages here are codes that the page translates.
+fn code(error: Error) -> JsError {
+    JsError::new(match error {
+        Error::PasswordRequired => "password",
+        Error::MaybeBadPassword(_) => "wrongPassword",
+        _ => "archive",
+    })
+}
+
+#[wasm_bindgen]
+pub struct SevenZipReader {
+    inner: ArchiveReader<Source>,
+    locked: bool,
+}
+
+#[wasm_bindgen]
+impl SevenZipReader {
+    #[wasm_bindgen(constructor)]
+    pub fn new(read: Function, size: f64, password: &str) -> Result<SevenZipReader, JsError> {
+        let source = Source { read, at: 0, size: size as u64, window: Cursor::new(Vec::new()) };
+        // Listing works without a password unless the names are encrypted too.
+        let inner = ArchiveReader::new(source, Password::from(password)).map_err(code)?;
+        let archive = inner.archive();
+        let locked = (0..archive.files.len()).any(|index| archive.is_file_encrypted(index));
+        if locked && password.is_empty() {
+            return Err(code(Error::PasswordRequired));
+        }
+        Ok(SevenZipReader { inner, locked })
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.files().map(|file| file.name.clone()).collect()
+    }
+
+    pub fn sizes(&self) -> Vec<f64> {
+        self.files().map(|file| file.size as f64).collect()
+    }
+
+    /// Unpacks one path, or everything, through `emit(path, bytes)`. Bytes are
+    /// missing once a file is complete.
+    pub fn extract(&mut self, path: Option<String>, emit: &Function) -> Result<(), JsError> {
+        let locked = self.locked;
+        let mut buffer = vec![0; 1 << 20];
+        let mut done = false;
+        self.inner
+            .for_each_entries(|entry, data| {
+                if done || entry.is_directory || path.as_ref().is_some_and(|path| *path != entry.name) {
+                    return Ok(!done);
+                }
+                let name = JsValue::from_str(&entry.name);
+                let send = |bytes: &JsValue| {
+                    emit.call2(&JsValue::NULL, &name, bytes)
+                        .map_err(|_| std::io::Error::other("output failed"))
+                };
+                loop {
+                    let count = data.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    send(&Uint8Array::from(&buffer[..count]))?;
+                }
+                send(&JsValue::UNDEFINED)?;
+                done = path.is_some();
+                Ok(!done)
+            })
+            // A wrong password shows up as data that does not decompress.
+            .map_err(|error| if locked { JsError::new("wrongPassword") } else { code(error) })
+    }
+
+    fn files(&self) -> impl Iterator<Item = &ArchiveEntry> {
+        self.inner.archive().files.iter().filter(|file| !file.is_directory)
+    }
 }
