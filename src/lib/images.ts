@@ -1,0 +1,89 @@
+import type { ImageWorker } from '../workers/image.worker';
+import { extension } from './files';
+import { outputSize, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
+import { CodedError, cores, Pool, type CallOptions } from './rpc';
+
+export const imagePool = new Pool<ImageWorker>(
+  () => new Worker(new URL('../workers/image.worker.ts', import.meta.url), { type: 'module' }),
+  typeof navigator === 'undefined' ? 1 : cores(),
+);
+
+export async function convertImage(file: File, key: string, options: ImageOptions, call: CallOptions): Promise<ImageResult> {
+  if (extension(file.name) === 'svg' || file.type === 'image/svg+xml') {
+    // Workers cannot draw SVG. Drawing at the final size keeps edges sharp.
+    const { blob, width, height } = await drawSvg(file, options);
+    const result = await imagePool.call(
+      'convert',
+      [blob, `${file.name}.png`, `${key}-${width}x${height}`, { ...options, format: options.format === 'same' ? 'png' : options.format, resize: { ...options.resize, mode: 'none' } }],
+      { ...call, key },
+    );
+    return { ...result, sourcePreview: undefined };
+  }
+  return imagePool.call('convert', [file, file.name, key, options], { ...call, key });
+}
+
+async function drawSvg(file: File, options: ImageOptions) {
+  const text = await file.text();
+  const svg = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
+  if (svg.nodeName !== 'svg') throw new CodedError('decode');
+  const box = (svg.getAttribute('viewBox') ?? '').split(/[\s,]+/).map(Number);
+  const length = (name: string) => (/^[\d.]+(px)?$/.test(svg.getAttribute(name) ?? '') ? parseFloat(svg.getAttribute(name)!) : undefined);
+  const width = length('width') ?? box[2] ?? 300;
+  const height = length('height') ?? (box[2] && box[3] ? (width * box[3]) / box[2] : 150);
+  // A drawing without a fixed size has none in Firefox, which then draws nothing.
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  const [toWidth, toHeight] = outputSize(width, height, { ...options.resize, enlarge: true });
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode().catch(() => {
+      throw new CodedError('decode');
+    });
+    const canvas = new OffscreenCanvas(toWidth, toHeight);
+    canvas.getContext('2d')!.drawImage(image, 0, 0, toWidth, toHeight);
+    return { blob: await canvas.convertToBlob({ type: 'image/png' }), width: toWidth, height: toHeight };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export const convertAnimation = (file: File, key: string, options: AnimationOptions, call: CallOptions) =>
+  imagePool.call('animation', [file, file.name, key, options], { ...call, key });
+
+export const picturesToAnimation = (files: File[], delay: number, options: AnimationOptions, call: CallOptions) =>
+  imagePool.call('imagesToAnimation', [files.map((file) => ({ blob: file, name: file.name })), delay, options], call);
+
+export async function videoToAnimation(
+  file: File,
+  range: { start: number; end: number },
+  fps: number,
+  options: AnimationOptions,
+  call: CallOptions & { onLoading?: (loading: boolean) => void },
+): Promise<ImageResult> {
+  try {
+    return await imagePool.call('videoToAnimation', [file, { ...range, fps }, options], call);
+  } catch (error) {
+    if (!(error instanceof CodedError) || error.code !== 'unsupported') throw error;
+  }
+  // The browser cannot read this video, so ffmpeg unpacks the frames.
+  const { probeWithFfmpeg, runFfmpeg } = await import('./ffmpeg');
+  const details = await probeWithFfmpeg(file, file.name, call.signal);
+  const [width, height] = outputSize(details.width, details.height, options.resize);
+  const length = (range.end || details.duration) - range.start;
+  const { blob } = await runFfmpeg({
+    signal: call.signal,
+    onLoading: call.onLoading,
+    onProgress: (value) => call.onProgress?.(value * 0.5),
+    input: file,
+    name: file.name,
+    passes: [['-ss', String(range.start), '-i', 'INPUT', '-t', String(length), '-an', '-vf', `fps=${fps},scale=${width}:${height}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'frames.raw']],
+    output: 'frames.raw',
+    duration: length,
+  });
+  return imagePool.call('rawToAnimation', [blob, width, height, fps, { ...options, resize: { ...options.resize, mode: 'none' } }], {
+    ...call,
+    onProgress: (value) => call.onProgress?.(0.5 + value * 0.5),
+  });
+}
