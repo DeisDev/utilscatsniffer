@@ -27,6 +27,7 @@
     "@jsquash/oxipng": "^2.3.0",
     "@jsquash/webp": "^1.5.0",
     "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
     "astro": "^7.5.4",
     "fflate": "^0.8.4",
     "libarchive.js": "^2.0.2",
