@@ -1,0 +1,59 @@
+name: Publish site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Restore Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: wasm-${{ hashFiles('Cargo.lock', 'crates/**') }}
+          restore-keys: wasm-
+      - name: Install Rust
+        run: rustup toolchain install 1.93.1 --profile minimal --target wasm32-unknown-unknown && rustup default 1.93.1
+      - name: Install build dependencies
+        run: npm ci --ignore-scripts
+      - name: Build WebAssembly
+        run: npm run build:wasm
+      - name: Check Astro, Svelte and TypeScript
+        run: npm run check
+      - name: Build static HTML
+        run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
