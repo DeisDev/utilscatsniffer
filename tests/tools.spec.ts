@@ -34,6 +34,15 @@ test('converts PNG to WebP under a size limit', async ({ page }) => {
   expect(bytes.length).toBeLessThanOrEqual(4000);
 });
 
+test('fits a picture into the Steam icon limit in a format Steam takes', async ({ page }) => {
+  await open(page, 'images', fixture('picture.png'));
+  await page.getByRole('radio', { name: 'File size' }).check();
+  await page.getByRole('button', { name: 'Steam icon 1 MB' }).click();
+  const { bytes } = await download(page, 'Save picture.png');
+  expect(bytes.subarray(1, 4).toString()).toBe('PNG');
+  expect(bytes.length).toBeLessThan(1e6);
+});
+
 test('converts OGG to 24-bit WAV', async ({ page }) => {
   await open(page, 'audio', fixture('tone.ogg'));
   await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('wav');

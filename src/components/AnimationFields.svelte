@@ -8,6 +8,8 @@
   /** `timed` sources bring their own frame timing that can be changed. */
   let { options = $bindable(), timed = true }: { options: AnimationOptions; timed?: boolean } = $props();
   const id = $props.id();
+  // Steam does not take WebP.
+  const useGif = () => (options.format = 'gif');
 </script>
 
 <fieldset>
@@ -25,7 +27,11 @@
       bind:mode={options.mode}
       bind:target={options.target}
       bind:mayShrink={options.mayShrink}
-      presets={[{ label: `${t('video.discord')} 10 ${t('options.megabytes')}`, megabytes: 10 }]}
+      presets={[
+        { label: `${t('video.discord')} 10 ${t('options.megabytes')}`, megabytes: 10 },
+        { label: t('options.steamIcon'), megabytes: 1, apply: useGif },
+        { label: t('options.steamScreenshot'), megabytes: 2, apply: useGif },
+      ]}
     >
       <Slider label={t('options.quality')} bind:value={options.quality} min={1} max={100} />
     </Goal>

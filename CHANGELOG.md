@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Convert, resize and compress images, with a quality or a file size to aim for.
 - Compress GIFs, and make them from videos or pictures.
+- Pick a ready-made size limit for Steam Workshop icons and screenshots.
 - Convert audio, and trim it or change its volume, sample rate and bit depth.
 - Convert, trim and compress video.
 - Merge, split, rotate, compress and lock PDFs, and turn pages into pictures.

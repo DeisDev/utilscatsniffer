@@ -133,6 +133,8 @@
     "megabytes": "MB",
     "kilobytes": "KB",
     "presets": "Common limits",
+    "steamIcon": "Steam icon 1 MB",
+    "steamScreenshot": "Steam screenshot 2 MB",
     "mayShrink": "Make it smaller if needed",
     "mayShrinkHint": "Reduces the width and height when lower quality isn’t enough.",
     "effort": "Speed",

@@ -15,6 +15,11 @@
   const o = $derived(list.options);
   const lossy = $derived(o.format === 'same' || lossyFormats.includes(o.format));
 
+  /** Steam only takes JPEG, PNG and GIF. */
+  function useSteamFormat(format: 'same' | 'jpeg') {
+    if (!['same', 'jpeg', 'png', 'gif'].includes(o.format)) list.options.format = format;
+  }
+
   const nameFor = (job: Job<ImageResult, undefined>) => rename(job.file.name, imageExtension(job.result?.format ?? 'png'));
 
   function detail({ result }: Job<ImageResult, undefined>) {
@@ -62,7 +67,16 @@
       <fieldset>
         <legend>{t('options.compression')}</legend>
         <div class="fields">
-          <Goal bind:mode={list.options.mode} bind:target={list.options.target} bind:mayShrink={list.options.mayShrink}>
+          <Goal
+            bind:mode={list.options.mode}
+            bind:target={list.options.target}
+            bind:mayShrink={list.options.mayShrink}
+            presets={[
+              // Icons may be animated or see-through, which JPEG would lose.
+              { label: t('options.steamIcon'), megabytes: 1, apply: () => useSteamFormat('same') },
+              { label: t('options.steamScreenshot'), megabytes: 2, apply: () => useSteamFormat('jpeg') },
+            ]}
+          >
             {#if o.format === 'png'}
               <Slider label={t('images.colors')} bind:value={list.options.colors} min={2} max={256} />
             {:else}

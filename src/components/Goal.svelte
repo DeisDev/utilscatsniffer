@@ -6,7 +6,8 @@
     mode: string;
     target: number;
     mayShrink?: boolean;
-    presets?: { label: string; megabytes: number }[];
+    /** `apply` changes other settings that the limit calls for. */
+    presets?: { label: string; megabytes: number; apply?: () => void }[];
     /** Whether a size can be aimed for with the current format. */
     sizable?: boolean;
     children: Snippet;
@@ -49,7 +50,7 @@
   {#if presets.length}
     <div class="toolbar" role="group" aria-label={t('options.presets')}>
       {#each presets as preset (preset.label)}
-        <button type="button" aria-pressed={target === preset.megabytes} onclick={() => { target = preset.megabytes; unit = 'MB'; }}>
+        <button type="button" aria-pressed={target === preset.megabytes} onclick={() => { target = preset.megabytes; unit = 'MB'; preset.apply?.(); }}>
           {preset.label}
         </button>
       {/each}
