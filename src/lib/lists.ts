@@ -1,0 +1,50 @@
+/** File lists of each tool. Shared here so results survive a visit to another page. */
+import { convertAudio } from './audio';
+import { audioDefaults, type AudioOptions, type AudioResult, type Range } from './audio-options';
+import type { MediaDetails } from './ffmpeg';
+import { convertAnimation, convertImage, videoToAnimation } from './images';
+import { animationDefaults, imageDefaults, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
+import { JobList } from './jobs.svelte';
+import { convertVideo, probeVideo } from './video';
+import { videoDefaults, type VideoOptions, type VideoResult } from './video-options';
+
+export const images = new JobList<ImageResult, ImageOptions>('images', imageDefaults, (job, options, call) =>
+  convertImage(job.file, job.id, options, call),
+);
+
+export const gifs = new JobList<ImageResult, AnimationOptions>('gif', animationDefaults, (job, options, call) =>
+  convertAnimation(job.file, job.id, options, call),
+);
+
+export const audio = new JobList<AudioResult, AudioOptions, Range>(
+  'audio',
+  audioDefaults,
+  (job, options, call, range) => convertAudio(job.file, options, range, call),
+  () => ({ start: 0, end: 0 }),
+);
+
+const videoDetails = new WeakMap<File, Promise<MediaDetails>>();
+
+export function detailsOf(file: File): Promise<MediaDetails> {
+  let details = videoDetails.get(file);
+  if (!details) {
+    details = probeVideo(file);
+    videoDetails.set(file, details);
+    details.catch(() => videoDetails.delete(file));
+  }
+  return details;
+}
+
+export const videos = new JobList<VideoResult, VideoOptions, Range>(
+  'video',
+  videoDefaults,
+  async (job, options, call, range) => convertVideo(job.file, await detailsOf(job.file), options, range, call),
+  () => ({ start: 0, end: 0 }),
+);
+
+export const clips = new JobList<ImageResult, AnimationOptions & { clipFps: number }, Range>(
+  'clips',
+  { ...animationDefaults, clipFps: 15, resize: { ...animationDefaults.resize, mode: 'fit', width: 480, height: 480 } },
+  (job, options, call, range) => videoToAnimation(job.file, range, options.clipFps, options, call),
+  () => ({ start: 0, end: 0 }),
+);

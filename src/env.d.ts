@@ -1,0 +1,48 @@
+/// <reference types="astro/client" />
+
+declare class FileReaderSync {
+  readAsArrayBuffer(blob: Blob): ArrayBuffer;
+}
+
+declare module '*.wasm?url' {
+  const url: string;
+  export default url;
+}
+
+// These packages expose their files without an extension.
+declare module '@ffmpeg/core?url' {
+  const url: string;
+  export default url;
+}
+declare module '@ffmpeg/core/wasm?url' {
+  const url: string;
+  export default url;
+}
+declare module '@ffmpeg/core-mt?url' {
+  const url: string;
+  export default url;
+}
+declare module '@ffmpeg/core-mt/wasm?url' {
+  const url: string;
+  export default url;
+}
+
+declare module 'libheif-js/libheif-wasm/libheif-bundle.mjs' {
+  interface HeifImage {
+    get_width(): number;
+    get_height(): number;
+    display(target: ImageData, done: (result: ImageData | null) => void): void;
+  }
+  interface LibHeif {
+    HeifDecoder: new () => { decode(bytes: Uint8Array): HeifImage[] };
+  }
+  export default function (): LibHeif | Promise<LibHeif>;
+}
+declare module 'wasm-media-encoders/wasm/mp3?url' {
+  const url: string;
+  export default url;
+}
+declare module 'wasm-media-encoders/wasm/ogg?url' {
+  const url: string;
+  export default url;
+}
