@@ -3,6 +3,7 @@ import { CodedError, type Context } from '../lib/rpc';
 import { fitSize } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, pixels } from './decode';
 import { encodeStill } from './encode';
+import { measure, reserveAnimation } from './measure';
 
 /** A sequence of pictures of one size. Delays are in milliseconds. */
 export interface Frames {
@@ -38,19 +39,36 @@ async function scale(data: Uint8Array, from: [number, number], to: [number, numb
   return (await loadRust()).resize(data, ...from, ...to, 'lanczos');
 }
 
-/** Pictures on a canvas as large as the biggest one, centered. */
-export async function blobsAsFrames(blobs: { blob: Blob; name: string }[], delay: number): Promise<Frames> {
-  const images: ImageData[] = [];
-  for (const { blob, name } of blobs) images.push(await decodeStill(blob, name));
-  const width = Math.max(...images.map((i) => i.width));
-  const height = Math.max(...images.map((i) => i.height));
+/**
+ * Pictures on a canvas as large as the biggest one, centered. They are decoded
+ * again for every use, because a few photos would already fill a phone's memory.
+ */
+export async function blobsAsFrames(
+  context: Context,
+  blobs: { blob: Blob; name: string }[],
+  delay: number,
+  options: AnimationOptions,
+): Promise<Frames> {
+  const sizes: { width: number; height: number }[] = [];
+  for (const { blob, name } of blobs) sizes.push(await measure(blob, name));
+  // Photos may be stored sideways, so either side can become the width.
+  const side = Math.max(...sizes.map((size) => Math.max(size.width, size.height)));
+  const largest = Math.max(...sizes.map((size) => size.width * size.height));
+  await reserveAnimation(context, { width: side, height: side, frames: blobs.length }, 0, options, largest * 28);
+  let width = 0;
+  let height = 0;
+  for (const { blob, name } of blobs) {
+    const image = await decodeStill(blob, name);
+    [width, height] = [Math.max(width, image.width), Math.max(height, image.height)];
+  }
   return {
     width,
     height,
-    length: images.length,
-    delays: images.map(() => delay),
+    length: blobs.length,
+    delays: blobs.map(() => delay),
     async frame(index, toWidth, toHeight) {
-      const image = images[index]!;
+      const { blob, name } = blobs[index]!;
+      const image = await decodeStill(blob, name);
       const ratio = Math.min(toWidth / image.width, toHeight / image.height);
       const [w, h] = [Math.max(1, Math.round(image.width * ratio)), Math.max(1, Math.round(image.height * ratio))];
       const scaled = await scale(bytesOf(image), [image.width, image.height], [w, h]);

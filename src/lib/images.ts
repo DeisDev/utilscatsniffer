@@ -1,6 +1,7 @@
 import type { ImageWorker } from '../workers/image.worker';
 import { extension } from './files';
 import { outputSize, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
+import { budget } from './memory';
 import { CodedError, cores, Pool, type CallOptions } from './rpc';
 
 export const imagePool = new Pool<ImageWorker>(
@@ -34,6 +35,7 @@ async function drawSvg(file: File, options: ImageOptions) {
   svg.setAttribute('width', String(width));
   svg.setAttribute('height', String(height));
   const [toWidth, toHeight] = outputSize(width, height, { ...options.resize, enlarge: true });
+  if (!budget.allows(100e6 + toWidth * toHeight * 12)) throw new CodedError('tooLarge');
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
   try {
     const image = new Image();
@@ -43,7 +45,9 @@ async function drawSvg(file: File, options: ImageOptions) {
     });
     const canvas = new OffscreenCanvas(toWidth, toHeight);
     canvas.getContext('2d')!.drawImage(image, 0, 0, toWidth, toHeight);
-    return { blob: await canvas.convertToBlob({ type: 'image/png' }), width: toWidth, height: toHeight };
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    canvas.width = canvas.height = 0;
+    return { blob, width: toWidth, height: toHeight };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -81,6 +85,8 @@ export async function videoToAnimation(
     passes: [['-ss', String(range.start), '-i', 'INPUT', '-t', String(length), '-an', '-vf', `fps=${fps},scale=${width}:${height}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'frames.raw']],
     output: 'frames.raw',
     duration: length,
+    // The unpacked frames are copied once.
+    memory: 250e6 + width * height * 4 * fps * length * 2,
   });
   return imagePool.call('rawToAnimation', [blob, width, height, fps, { ...options, resize: { ...options.resize, mode: 'none' } }], {
     ...call,

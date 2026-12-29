@@ -3,6 +3,7 @@ import singleCore from '@ffmpeg/core?url';
 import singleWasm from '@ffmpeg/core/wasm?url';
 import threadedCore from '@ffmpeg/core-mt?url';
 import threadedWasm from '@ffmpeg/core-mt/wasm?url';
+import { budget, mobile, trackWork, type Holder } from './memory';
 import { CodedError } from './rpc';
 
 export interface Run {
@@ -15,6 +16,8 @@ export interface Run {
   type?: string;
   /** Length of the result in seconds, for progress. */
   duration?: number;
+  /** Bytes the run is expected to need. */
+  memory?: number;
   signal?: AbortSignal;
   onProgress?: (value: number) => void;
   onLoading?: (loading: boolean) => void;
@@ -23,11 +26,29 @@ export interface Run {
 let instance: FFmpeg | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
+const holder: Holder = { held: 0, busy: false, evict: unload };
+
+function unload() {
+  instance?.terminate();
+  instance = undefined;
+}
+
+async function reserve(bytes: number) {
+  let grant = await budget.take(holder, bytes, 'ffmpeg');
+  if (grant === 'restart') {
+    unload();
+    budget.drop(holder);
+    grant = await budget.take(holder, bytes, 'ffmpeg');
+  }
+  if (grant === 'denied') throw new CodedError('tooLarge');
+}
+
 async function load(): Promise<FFmpeg> {
   if (instance?.loaded) return instance;
   const ffmpeg = new FFmpeg();
   // Threads need a cross-origin isolated page. The first visit may not be one.
-  const threaded = crossOriginIsolated;
+  // They also take a gigabyte right away, which phones do not have.
+  const threaded = crossOriginIsolated && !mobile;
   await ffmpeg.load({
     coreURL: new URL(threaded ? threadedCore : singleCore, location.href).href,
     wasmURL: new URL(threaded ? threadedWasm : singleWasm, location.href).href,
@@ -42,7 +63,22 @@ export function runFfmpeg(run: Run): Promise<{ blob: Blob; log: string }> {
   return result;
 }
 
-async function execute({ input, name, passes, output, type, duration, signal, onProgress, onLoading }: Run) {
+async function execute(run: Run) {
+  const finished = trackWork();
+  holder.busy = true;
+  try {
+    // The threaded build starts with a gigabyte.
+    await reserve(Math.max(run.memory ?? 0, mobile ? 250e6 : 1.1e9));
+    return await runNow(run);
+  } finally {
+    holder.busy = false;
+    if (instance) budget.settle();
+    else budget.drop(holder);
+    finished();
+  }
+}
+
+async function runNow({ input, name, passes, output, type, duration, signal, onProgress, onLoading }: Run) {
   signal?.throwIfAborted();
   onLoading?.(true);
   const ffmpeg = await load().finally(() => onLoading?.(false));

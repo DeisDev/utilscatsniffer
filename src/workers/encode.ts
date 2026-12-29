@@ -37,8 +37,8 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
       });
     }
     case 'jxl': {
-      const { default: encode } = await import('@jsquash/jxl/encode.js');
-      return new Uint8Array(await encode(image, { quality, lossless, effort: pick(3, 5, 7) }));
+      const { encodeJxl } = await import('./jxl');
+      return encodeJxl(image, { quality, lossless, effort: pick(3, 5, 7) });
     }
     case 'png': {
       const rust = await loadRust();

@@ -47,10 +47,19 @@ function includes(bytes: Uint8Array, text: string, limit = bytes.length): boolea
 async function native(blob: Blob): Promise<Pixels> {
   const bitmap = await createImageBitmap(blob);
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const context = canvas.getContext('2d', { willReadFrequently: true })!;
-  context.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  return context.getImageData(0, 0, canvas.width, canvas.height);
+  try {
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    // Safari silently draws nothing on canvases over its size limit.
+    context?.fillRect(0, 0, 1, 1);
+    if (!context?.getImageData(0, 0, 1, 1).data[3]) throw new CodedError('memory');
+    context.clearRect(0, 0, 1, 1);
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, canvas.width, canvas.height);
+  } finally {
+    bitmap.close();
+    // Safari keeps the pixels of unused canvases for a while, unless they are empty.
+    canvas.width = canvas.height = 0;
+  }
 }
 
 async function heic(bytes: Uint8Array): Promise<Pixels> {
@@ -76,8 +85,8 @@ export async function decodeStill(blob: Blob, name: string): Promise<Pixels> {
   try {
     if (format === 'heic') return await native(blob).catch(() => heic(bytes));
     if (format === 'jxl') {
-      const { default: decode } = await import('@jsquash/jxl/decode.js');
-      return await decode(bytes.buffer);
+      const { decodeJxl } = await import('./jxl');
+      return await decodeJxl(bytes);
     }
     if (format === 'avif') {
       return await native(blob).catch(async () => {

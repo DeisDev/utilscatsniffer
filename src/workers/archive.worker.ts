@@ -1,6 +1,7 @@
 import { CodedError, serve, type Context } from '../lib/rpc';
 import initArchive, { ArchiveWriter, RarReader, SevenZipReader } from '../wasm/archive/archive.js';
 import wasmUrl from '../wasm/archive/archive_bg.wasm?url';
+import { Parts } from './parts';
 
 export interface ArchiveOptions {
   format: 'zip' | '7z' | 'tar.gz' | 'tar.xz' | 'tar';
@@ -33,10 +34,13 @@ const coded = (error: unknown) => (error instanceof Error && /^(password|wrongPa
 const handlers = serve({
   async create(context: Context, files: { path: string; file: File }[], options: ArchiveOptions): Promise<Blob> {
     await load();
-    const parts: BlobPart[] = [];
+    const parts = new Parts();
     const total = files.reduce((sum, { file }) => sum + file.size, 0) || 1;
+    // LZMA needs eleven times its dictionary, and a 7z file is written in memory.
+    const dictionary = ['7z', 'tar.xz'].includes(options.format) ? ({ 1: 1e6, 6: 8.4e6, 9: 67.1e6 }[options.level] ?? 67.1e6) : 0;
+    await context.reserve(100e6 + dictionary * 11 + (options.format === '7z' ? total * 1.5 : 0), 'create');
     let before = 0;
-    const writer = new ArchiveWriter(options.format, options.level, options.password, (bytes: Uint8Array<ArrayBuffer>) => parts.push(bytes));
+    const writer = new ArchiveWriter(options.format, options.level, options.password, (bytes: Uint8Array) => parts.push(bytes));
     for (const { path, file } of files) {
       const d = new Date(file.lastModified);
       const date = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
@@ -47,7 +51,7 @@ const handlers = serve({
       before += file.size;
     }
     writer.finish();
-    return new Blob(parts, { type: 'application/octet-stream' });
+    return parts.finish('application/octet-stream');
   },
 
   async list(_: Context, file: File, password: string): Promise<{ path: string; size: number }[]> {
@@ -63,18 +67,18 @@ const handlers = serve({
   /** Unpacks one path, or everything when there is none. */
   async extract(context: Context, file: File, password: string, path?: string): Promise<{ path: string; blob: Blob }[]> {
     const files: { path: string; blob: Blob }[] = [];
-    let parts: BlobPart[] = [];
+    let parts = new Parts();
     try {
       const archive = await unlock(file, password);
       const total = archive.sizes().reduce((sum, size) => sum + size, 0) || 1;
       let done = 0;
-      archive.extract(path, (name: string, bytes?: Uint8Array<ArrayBuffer>) => {
+      archive.extract(path, (name: string, bytes?: Uint8Array) => {
         if (bytes) {
           parts.push(bytes);
           context.progress((done += bytes.length) / total);
         } else {
-          files.push({ path: name, blob: new Blob(parts) });
-          parts = [];
+          files.push({ path: name, blob: parts.finish() });
+          parts = new Parts();
         }
       });
     } catch (error) {

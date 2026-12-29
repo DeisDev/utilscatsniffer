@@ -1,8 +1,14 @@
 /** Calls between the page and its workers. */
+import { budget, mobile, trackWork, type Holder } from './memory';
 
 export interface Context {
   /** Reports progress from 0 to 1. */
   progress(value: number): void;
+  /**
+   * Waits until the job may use this many bytes, or throws `tooLarge`. Call it
+   * once, before the first big allocation. Jobs of one `kind` reuse memory.
+   */
+  reserve(bytes: number, kind: string): Promise<void>;
 }
 
 type Handlers = Record<string, (context: Context, ...args: any[]) => Promise<unknown>>;
@@ -23,7 +29,9 @@ export class CodedError extends Error {
 
 /** Runs inside a worker. */
 export function serve<H extends Handlers>(handlers: H): H {
+  let answer: ((granted: boolean) => void) | undefined;
   self.onmessage = async ({ data }: MessageEvent) => {
+    if ('granted' in data) return answer?.(data.granted);
     const { method, args } = data as { method: string; args: unknown[] };
     let last = 0;
     const context: Context = {
@@ -32,6 +40,13 @@ export function serve<H extends Handlers>(handlers: H): H {
         if (now - last < 50) return;
         last = now;
         self.postMessage({ progress: value });
+      },
+      async reserve(bytes, kind) {
+        const granted = await new Promise<boolean>((resolve) => {
+          answer = resolve;
+          self.postMessage({ reserve: bytes, kind });
+        });
+        if (!granted) throw new CodedError('tooLarge');
       },
     };
     try {
@@ -47,12 +62,11 @@ export function serve<H extends Handlers>(handlers: H): H {
 export interface CallOptions {
   onProgress?: (value: number) => void;
   signal?: AbortSignal;
-  transfer?: Transferable[];
   /** Calls sharing a key prefer the same worker, which may have cached work. */
   key?: string;
 }
 
-interface Slot {
+interface Slot extends Holder {
   worker: Worker;
   key?: string;
 }
@@ -77,22 +91,32 @@ export class Pool<H extends Handlers> {
   async call<M extends keyof H & string>(
     method: M,
     args: Method<H[M]>['args'],
-    { onProgress, signal, transfer = [], key }: CallOptions = {},
+    { onProgress, signal, key }: CallOptions = {},
   ): Promise<Method<H[M]>['result']> {
     const slot = await this.#acquire(key, signal);
     slot.key = key;
     let broken = false;
+    const finished = trackWork();
     try {
       return await new Promise((resolve, reject) => {
-        const { worker } = slot;
         const abort = () => {
           broken = true;
           reject(signal!.reason);
         };
         signal?.addEventListener('abort', abort, { once: true });
         const done = () => signal?.removeEventListener('abort', abort);
-        worker.onmessage = ({ data }) => {
+        const receive = async ({ data }: MessageEvent) => {
           if ('progress' in data) return onProgress?.(data.progress);
+          if ('reserve' in data) {
+            const { worker } = slot;
+            const grant = await budget.take(slot, data.reserve, data.kind);
+            if (broken) return;
+            if (grant !== 'restart') return worker.postMessage({ granted: grant === 'granted' });
+            worker.terminate();
+            slot.worker = this.create();
+            budget.drop(slot);
+            return start();
+          }
           done();
           if ('error' in data) {
             // After a WASM trap the module's memory cannot be trusted.
@@ -102,17 +126,24 @@ export class Pool<H extends Handlers> {
             resolve(data.result);
           }
         };
-        worker.onerror = (event) => {
+        const fail = (event: ErrorEvent) => {
           done();
           broken = true;
           reject(new Error(event.message || 'worker failed'));
         };
-        worker.postMessage({ method, args }, transfer);
+        const start = () => {
+          slot.worker.onmessage = receive;
+          slot.worker.onerror = fail;
+          slot.worker.postMessage({ method, args });
+        };
+        start();
       });
     } finally {
+      finished();
       if (broken) {
         slot.worker.terminate();
         this.#size--;
+        budget.drop(slot);
         this.#next();
       } else {
         this.#release(slot);
@@ -124,13 +155,12 @@ export class Pool<H extends Handlers> {
     signal?.throwIfAborted();
     const cached = this.#idle.findIndex((slot) => key !== undefined && slot.key === key);
     const slot = cached >= 0 ? this.#idle.splice(cached, 1)[0] : undefined;
-    if (slot) return Promise.resolve(slot);
-    if (this.#size < this.limit) {
-      this.#size++;
-      return Promise.resolve({ worker: this.create() });
+    if (!slot && this.#size < this.limit) return Promise.resolve(this.#open());
+    const idle = slot ?? this.#idle.shift();
+    if (idle) {
+      idle.busy = true;
+      return Promise.resolve(idle);
     }
-    const idle = this.#idle.shift();
-    if (idle) return Promise.resolve(idle);
     return new Promise((resolve, reject) => {
       const waiting: Waiting = { key, signal, start: resolve };
       this.#queue.push(waiting);
@@ -151,16 +181,33 @@ export class Pool<H extends Handlers> {
   #release(slot: Slot) {
     const waiting = this.#queue.shift();
     if (waiting) waiting.start(slot);
-    else this.#idle.push(slot);
+    else {
+      slot.busy = false;
+      this.#idle.push(slot);
+      budget.settle();
+    }
   }
 
   #next() {
     const waiting = this.#queue.shift();
-    if (waiting) {
-      this.#size++;
-      waiting.start({ worker: this.create() });
-    }
+    if (waiting) waiting.start(this.#open());
+  }
+
+  #open(): Slot {
+    this.#size++;
+    const slot: Slot = {
+      worker: this.create(),
+      held: 0,
+      busy: true,
+      evict: () => {
+        slot.worker.terminate();
+        this.#size--;
+        this.#idle = this.#idle.filter((other) => other !== slot);
+      },
+    };
+    return slot;
   }
 }
 
-export const cores = () => Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1));
+/** How many files to work on at once. */
+export const cores = () => (mobile ? 2 : Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));

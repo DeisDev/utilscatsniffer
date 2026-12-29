@@ -7,7 +7,7 @@ mod webp_mux;
 pub use animation::Animation;
 pub use gif::GifBuilder;
 pub use metadata::{exif, with_exif};
-pub use still::{Raster, decode, encode, flatten, quantize_png, resize};
+pub use still::{Raster, decode, dimensions, encode, flatten, quantize_png, resize};
 pub use webp_mux::WebpMuxer;
 
 use wasm_bindgen::JsError;

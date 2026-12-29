@@ -5,7 +5,7 @@
   import { receive } from '../lib/handoff.svelte';
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
-  import { drawPage, openPdf, pdfPool } from '../lib/pdf';
+  import { canvasBlob, drawPage, openPdf, pdfPool } from '../lib/pdf';
   import { CodedError } from '../lib/rpc';
   import FileDrop from './FileDrop.svelte';
   import Icon from './Icon.svelte';
@@ -60,8 +60,7 @@
         const added = pages.slice(first);
         for (const page of added) {
           const canvas = await drawPage(document, page.page!, { longest: 260 });
-          const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.8));
-          if (blob) page.picture = URL.createObjectURL(blob);
+          page.picture = URL.createObjectURL(await canvasBlob(canvas, 'image/webp', 0.8));
         }
         await document.loadingTask.destroy();
         return;

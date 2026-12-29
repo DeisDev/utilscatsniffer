@@ -12,8 +12,24 @@ async function open(page: Page, tool: string, ...files: string[]) {
   await choose(page, ...files);
 }
 
-const choose = (page: Page, ...files: string[]) =>
-  page.locator('input[type=file]:not([webkitdirectory])').first().setInputFiles(files);
+/** A large JPEG drawn by the browser, so no big file is kept with the tests. */
+async function picture(page: Page, width: number, height: number) {
+  const base64 = await page.evaluate(async ([width, height]) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d')!;
+    for (let i = 0; i < 400; i++) {
+      context.fillStyle = `hsl(${i * 37} 70% 50%)`;
+      context.fillRect((i * 997) % width, (i * 613) % height, 600, 400);
+    }
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer());
+    return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  }, [width, height] as const);
+  return { name: 'large.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(base64, 'base64') };
+}
+
+type Upload = string | Awaited<ReturnType<typeof picture>>;
+const choose = (page: Page, ...files: Upload[]) =>
+  page.locator('input[type=file]:not([webkitdirectory])').first().setInputFiles(files as string[]);
 
 async function download(page: Page, button: string | RegExp): Promise<{ name: string; path: string; bytes: Buffer }> {
   const target = page.getByRole('button', { name: button }).first();
@@ -41,6 +57,44 @@ test('fits a picture into the Steam icon limit in a format Steam takes', async (
   const { bytes } = await download(page, 'Save picture.png');
   expect(bytes.subarray(1, 4).toString()).toBe('PNG');
   expect(bytes.length).toBeLessThan(1e6);
+});
+
+test('converts a photo-sized picture to JPEG XL', async ({ page }) => {
+  await open(page, 'images');
+  await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('jxl');
+  await choose(page, await picture(page, 5712, 3214));
+  const { bytes } = await download(page, 'Save large.jxl');
+  expect(bytes.subarray(0, 2).toString('hex')).toBe('ff0a');
+  await expect(page.locator('img.after')).toBeVisible();
+});
+
+test.describe('on a phone', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
+
+  test('refuses a picture that needs too much memory', async ({ page }) => {
+    await open(page, 'images');
+    await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('jxl');
+    await choose(page, await picture(page, 9000, 9000));
+    await expect(page.locator('tbody')).toContainText('more memory than your device can spare');
+    await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('webp');
+    await choose(page, fixture('picture.png'));
+    await download(page, 'Save picture.webp');
+  });
+
+  test('converts video without threads', async ({ page }) => {
+    const threads: string[] = [];
+    page.on('request', (request) => request.url().includes('ffmpeg-core.worker') && threads.push(request.url()));
+    await open(page, 'video', fixture('clip.mp4'));
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
+    await download(page, 'Save clip.mp4');
+    expect(threads).toEqual([]);
+  });
+});
+
+test('says so after the page died during a job', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('working', '1'));
+  await open(page, 'images');
+  await expect(page.locator('.note')).toContainText('ran out of memory');
 });
 
 test('converts OGG to 24-bit WAV', async ({ page }) => {

@@ -1,3 +1,5 @@
+import { mobile } from './memory';
+
 /**
  * Threads need a page whose headers isolate it. GitHub Pages cannot send them,
  * so the service worker adds them, which takes one reload on the first visit.
@@ -8,7 +10,8 @@ export async function isolate(): Promise<void> {
   if (crossOriginIsolated) sessionStorage.removeItem('reloaded');
   await workers.register('/sw.js');
   await workers.ready;
-  if (!crossOriginIsolated && !touched()) reloadOnce();
+  // Phones have too little memory for threads, so they gain nothing from a reload.
+  if (!crossOriginIsolated && !mobile && !touched()) reloadOnce();
   else workers.controller?.postMessage('precache');
 }
 

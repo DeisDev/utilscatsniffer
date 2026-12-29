@@ -133,8 +133,15 @@ async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptio
       passes = [[...video, '-map', '0:a:0?', ...quality, ...audio, ...metadata, ...container, output]];
     }
   }
+  // The encoder looks ahead at many frames, and the finished file is copied once.
+  const frames = { fast: 15, balanced: 25, small: 55 }[options.effort];
+  const memory =
+    options.mode === 'copy'
+      ? 100e6 + file.size * 2
+      : 150e6 + details.width * details.height * 15 + planned.width * planned.height * 2.2 * frames + ((planned.videoBitrate + planned.audioBitrate) / 8) * planned.duration * 2;
   const { blob } = await runFfmpeg({
     ...call,
+    memory,
     input: file,
     name: file.name,
     passes,

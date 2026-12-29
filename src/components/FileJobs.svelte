@@ -4,6 +4,7 @@
   import { receive, sendTo } from '../lib/handoff.svelte';
   import { formatBytes, formatChange, t } from '../lib/i18n';
   import type { Job, JobList } from '../lib/jobs.svelte';
+  import { crashed } from '../lib/memory';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -27,6 +28,7 @@
   let zipping = $state(false);
   let misplaced = $state<{ tool: Tool; files: File[] }>();
   let ready = $state(false);
+  let recovered = $state(false);
 
   const totals = $derived.by(() => {
     const done = list.jobs.filter((job) => job.result);
@@ -41,6 +43,7 @@
     list.restore();
     add(receive(tool));
     ready = true;
+    recovered = crashed;
   });
 
   function add(files: File[]) {
@@ -144,6 +147,13 @@
 
 <div class="tool-grid">
   <div class={['tool-main', { filled: list.jobs.length }]}>
+    {#if recovered}
+      <div class="note" role="status">
+        <Icon name="exclamation" />
+        <span>{t('files.crashed')}</span>
+        <button type="button" onclick={() => (recovered = false)}>{t('files.dismiss')}</button>
+      </div>
+    {/if}
     {#if misplaced}
       <div class="note" role="status">
         <Icon name="information" />

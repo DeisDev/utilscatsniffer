@@ -6,6 +6,7 @@
   import type { Job } from '../lib/jobs.svelte';
   import { reloadOnce } from '../lib/isolation';
   import { videos as list } from '../lib/lists';
+  import { mobile } from '../lib/memory';
   import { videoFormats, videoHeights, type VideoResult } from '../lib/video-options';
   import FileJobs from './FileJobs.svelte';
   import Goal from './Goal.svelte';
@@ -19,7 +20,7 @@
 
   onMount(() => {
     // Only happens when the page was in use before its first reload was due.
-    if (crossOriginIsolated) return;
+    if (crossOriginIsolated || mobile) return;
     navigator.serviceWorker?.ready.then(() => (slow = list.jobs.length > 0 || !reloadOnce()));
   });
 

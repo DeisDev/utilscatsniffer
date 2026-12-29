@@ -14,4 +14,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Merge, split, rotate, compress and lock PDFs, and turn pages into pictures.
 - Create ZIP, 7z and TAR archives, and open those, RAR and more, with or without a password.
 - Calculate checksums and verify files with them.
+- Files too large for a phone's memory show a message instead of making the page reload.
 - Tools you've used also work offline.

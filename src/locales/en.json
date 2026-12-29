@@ -102,13 +102,15 @@
     "summarySaved": "{before} to {after} ({change})",
     "wrongTool": "{name} belongs in {tool}.",
     "wrongToolOpen": "Open it there",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "crashed": "The page ran out of memory and had to reload. Try a smaller size or fewer files."
   },
   "errors": {
     "decode": "This file is damaged or not a supported format.",
     "unsupported": "This format is not supported.",
     "encode": "The file could not be converted with these settings.",
     "memory": "Your browser ran out of memory. Try a smaller size or fewer files.",
+    "tooLarge": "This needs more memory than your device can spare. Try a smaller size, fewer files or another format.",
     "noStream": "This file has no video or audio that can be converted.",
     "fastUnsupported": "Your browser can’t encode this video with its own encoder. Set Encoder to Best quality.",
     "password": "This file needs a password.",
@@ -421,6 +423,7 @@
       "video": "Video conversion and less common audio formats",
       "fastVideo": "Fast video conversion and reading frames",
       "images": "WebP, JPEG, AVIF, JPEG XL and PNG compression",
+      "jpegXl": "JPEG XL pictures",
       "heic": "Opening HEIC photos",
       "palettes": "Colors in GIFs and small PNGs",
       "otherImages": "Other picture formats",

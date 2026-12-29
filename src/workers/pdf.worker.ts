@@ -14,6 +14,7 @@ import { CodedError, serve, type Context } from '../lib/rpc';
 import { fitSize } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, sniff } from './decode';
 import { encodeStill } from './encode';
+import { measure } from './measure';
 
 export interface PageSource {
   file: File;
@@ -102,6 +103,7 @@ interface Picture {
   ref: PDFRef;
   dict: PDFDict;
   size: number;
+  pixels: number;
   load(): Promise<ImageData | undefined>;
 }
 
@@ -149,7 +151,7 @@ function findPictures(doc: PDFDocument): Picture[] {
         return image;
       };
     }
-    if (load) pictures.push({ ref, dict, size: object.contents.length, load });
+    if (load) pictures.push({ ref, dict, size: object.contents.length, pixels: width * height, load });
   }
   return pictures;
 }
@@ -161,6 +163,14 @@ const handlers = serve({
 
   /** Writes the given pages and pictures, in order, as one document. */
   async build(context: Context, pages: PageSource[], options: BuildOptions): Promise<Blob> {
+    let largest = 0;
+    for (const { page, file } of pages) {
+      if (page !== undefined) continue;
+      const { width, height } = await measure(file, file.name);
+      largest = Math.max(largest, width * height);
+    }
+    const files = [...new Set(pages.map(({ file }) => file))].reduce((sum, file) => sum + file.size, 0);
+    await context.reserve(100e6 + files * 3 + largest * 35, 'build');
     const target = await PDFDocument.create();
     // Copying all pages of a file in one call shares its fonts and pictures.
     const copied = new Map<PageSource, Awaited<ReturnType<PDFDocument['copyPages']>>[number]>();
@@ -202,6 +212,7 @@ const handlers = serve({
   async compress(context: Context, file: File, password: string | undefined, options: CompressOptions) {
     const doc = await open(file, password);
     const pictures = findPictures(doc);
+    await context.reserve(100e6 + file.size * 4 + Math.max(0, ...pictures.map(({ pixels }) => pixels)) * 35, 'compress');
     const longest = Math.max(...doc.getPages().map((p) => Math.max(p.getWidth(), p.getHeight())));
     const rust = await loadRust();
     let last: ImageData | undefined;

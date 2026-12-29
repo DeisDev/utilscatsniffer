@@ -6,6 +6,7 @@ import { extension } from '../lib/files';
 import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
+import { Parts } from './parts';
 
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= initAudio({ module_or_path: wasmUrl }));
@@ -43,35 +44,26 @@ function settingsFor(options: AudioOptions, range: Range): rust.Settings {
 }
 
 interface Encoded {
-  parts: BlobPart[];
+  /** The bytes without a type. */
+  blob: Blob;
   rate: number;
   channels: number;
   clipped: number;
 }
 
-const own = (bytes: Uint8Array) => bytes as Uint8Array<ArrayBuffer>;
-
 /** Formats written entirely by the Rust module. */
 function encodeRust(context: Context, blob: Blob, ext: string, format: string, bitrate: number, settings: rust.Settings): Encoded {
   const job = new rust.AudioJob(source(blob), ext, format, bitrate * 1000, settings);
   try {
-    const parts: BlobPart[] = [];
+    const parts = new Parts();
     for (let bytes = job.step(); bytes; bytes = job.step()) {
-      if (bytes.length) parts.push(own(bytes));
+      if (bytes.length) parts.push(bytes);
       context.progress(job.progress);
     }
-    parts.unshift(own(job.header()));
-    return { parts: compact(parts), rate: job.rate, channels: job.channels, clipped: job.clipped };
+    return { blob: parts.finish('', job.header()), rate: job.rate, channels: job.channels, clipped: job.clipped };
   } finally {
     job.free();
   }
-}
-
-/** Joins thousands of small pieces, which blobs handle slowly. */
-function compact(parts: BlobPart[]): BlobPart[] {
-  const joined: BlobPart[] = [];
-  for (let i = 0; i < parts.length; i += 512) joined.push(new Blob(parts.slice(i, i + 512)));
-  return joined;
 }
 
 /** LAME and Vorbis take samples from the Rust pipeline. */
@@ -97,16 +89,16 @@ async function encodeC(context: Context, blob: Blob, ext: string, options: Audio
       // Mono needs roughly half the bits for the same quality level.
       encoder.configure({ ...common, vbrQuality: vorbisQuality(job.channels === 1 ? bitrate * 1.8 : bitrate) } as never);
     }
-    const parts: BlobPart[] = [];
+    const parts = new Parts();
     while (job.step()) {
       const samples = [job.channel(0)];
       if (job.channels === 2) samples.push(job.channel(1));
       const bytes = encoder.encode(samples as never);
-      if (bytes.length) parts.push(own(bytes.slice()));
+      if (bytes.length) parts.push(bytes.slice());
       context.progress(job.progress);
     }
-    parts.push(own(encoder.finalize().slice()));
-    return { parts: compact(parts), rate: job.rate, channels: job.channels, clipped: job.clipped };
+    parts.push(encoder.finalize().slice());
+    return { blob: parts.finish(), rate: job.rate, channels: job.channels, clipped: job.clipped };
   } finally {
     job.free();
   }
@@ -143,10 +135,10 @@ const handlers = serve({
     const ext = extension(name);
     const settings = settingsFor(options, range);
     const inC = !format && (options.format === 'mp3' || options.format === 'ogg');
-    const { parts, rate, channels, clipped } = inC
+    const { blob: made, rate, channels, clipped } = inC
       ? await encodeC(context, blob, ext, options, bitrate, settings)
       : encodeRust(context, blob, ext, format || (options.format === 'opus' ? 'opus' : `${options.format}-${options.depth}`), bitrate, settings);
-    return { blob: new Blob(parts, { type: format ? 'audio/wav' : audioMime[options.format] }), rate, channels, clipped };
+    return { blob: new Blob([made], { type: format ? 'audio/wav' : audioMime[options.format] }), rate, channels, clipped };
   },
 
   /** Returns `target` with the tags and cover of `original`, when there are any. */
@@ -155,7 +147,7 @@ const handlers = serve({
     if (target.size > 500e6) return target;
     await load();
     const tagged = rust.copy_tags(source(original), new Uint8Array(await target.arrayBuffer()));
-    return tagged ? new Blob([own(tagged)], { type: target.type }) : target;
+    return tagged ? new Blob([tagged as Uint8Array<ArrayBuffer>], { type: target.type }) : target;
   },
 });
 

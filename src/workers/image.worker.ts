@@ -11,8 +11,9 @@ import {
 import { CodedError, serve, type Context } from '../lib/rpc';
 import { fitSize } from '../lib/target';
 import { animate, animationFrom, blobsAsFrames, rawFrames, type Frames } from './animate';
-import { bytesOf, decodeStill, loadRust, pixels, sniff, type Pixels } from './decode';
+import { bytesOf, decodeStill, loadRust, pixels, type Pixels } from './decode';
 import { encodeStill, optimizePng } from './encode';
+import { measure, reserveAnimation, reserveStill, showsJxl } from './measure';
 
 /** The last source stays decoded, because changing settings re-encodes it. */
 let cache: { key: string; image: Pixels } | undefined;
@@ -22,25 +23,30 @@ const toBlob = (bytes: Uint8Array, format: string) =>
   new Blob([bytes as Uint8Array<ArrayBuffer>], { type: imageMime(format) });
 
 async function convert(context: Context, blob: Blob, name: string, key: string, options: ImageOptions): Promise<ImageResult> {
-  const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
-  const sourceFormat = sniff(head, name);
+  const measured = await measure(blob, name);
+  const sourceFormat = measured.format;
   // Formats that cannot be written come back as PNG.
   const writable = ['heic', 'svg', 'pnm', 'hdr', 'exr', 'dds', 'ff'].includes(sourceFormat) ? 'png' : sourceFormat;
   const format = options.format === 'same' ? (/^(webp|jpeg|png|avif|jxl|gif|ico|bmp|tiff|tga|qoi)$/.test(writable) ? writable : 'png') : options.format;
 
-  let frames = 1;
-  if (['gif', 'webp', 'png'].includes(sourceFormat)) {
-    const animation = await animationFrom(blob, sourceFormat).catch(() => undefined);
-    frames = animation?.length ?? 1;
-    if (animation && frames > 1 && (format === 'gif' || format === 'webp')) {
-      const { animationDefaults } = await import('../lib/image-options');
-      const { mode, quality, target, mayShrink, resize } = options;
-      return animate(context, animation, { ...animationDefaults, format, mode, quality, target, mayShrink, resize });
-    }
-    animation?.free();
+  const { frames } = measured;
+  if (frames > 1 && (format === 'gif' || format === 'webp')) {
+    const { animationDefaults } = await import('../lib/image-options');
+    const { mode, quality, target, mayShrink, resize } = options;
+    cache = undefined;
+    await reserveAnimation(context, measured, 4, { format, resize }, blob.size * 2);
+    const animation = await animationFrom(blob, sourceFormat).catch((error) => {
+      throw new CodedError('decode', String(error));
+    });
+    return animate(context, animation, { ...animationDefaults, format, mode, quality, target, mayShrink, resize });
   }
 
-  if (cache?.key !== key) cache = { key, image: await decodeStill(blob, name) };
+  await reserveStill(context, blob, measured, format, options);
+  if (cache?.key !== key) {
+    // Lets go of the last picture before the next one is decoded.
+    cache = undefined;
+    cache = { key, image: await decodeStill(blob, name) };
+  }
   const source = cache.image;
   context.progress(0.3);
   const turned = turn(source, options.rotate, options.flip);
@@ -123,8 +129,10 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     fits,
     flattened: frames > 1,
   };
-  if (!viewable.includes(sourceFormat)) result.sourcePreview = await preview(source);
-  if (!viewable.includes(format)) {
+  const jxl = await showsJxl();
+  const shown = (name: string) => viewable.includes(name) || (name === 'jxl' && jxl);
+  if (!shown(sourceFormat)) result.sourcePreview = await preview(source);
+  if (!shown(format)) {
     result.resultPreview = await preview(format === 'jxl' ? await decodeStill(result.blob, 'a.jxl') : await at(1));
   }
   return result;
@@ -157,10 +165,12 @@ const handlers = serve({
   convert,
 
   async animation(context: Context, blob: Blob, name: string, key: string, options: AnimationOptions) {
+    const measured = await measure(blob, name);
+    await reserveAnimation(context, measured, 4, options, blob.size * 2);
     if (animationCache?.key !== key) {
       animationCache?.frames.free();
       animationCache = undefined;
-      const format = sniff(new Uint8Array(await blob.slice(0, 64).arrayBuffer()), name);
+      const { format } = measured;
       const frames = await animationFrom(blob, format).catch((error) => {
         throw new CodedError('decode', String(error));
       });
@@ -177,16 +187,18 @@ const handlers = serve({
   },
 
   async imagesToAnimation(context: Context, blobs: { blob: Blob; name: string }[], delay: number, options: AnimationOptions) {
-    return animate(context, await blobsAsFrames(blobs, delay), options);
+    return animate(context, await blobsAsFrames(context, blobs, delay, options), options);
   },
 
   async rawToAnimation(context: Context, raw: Blob, width: number, height: number, fps: number, options: AnimationOptions) {
-    return animate(context, rawFrames(raw, width, height, fps), options);
+    const frames = rawFrames(raw, width, height, fps);
+    await reserveAnimation(context, { width, height, frames: frames.length }, 0, options);
+    return animate(context, frames, options);
   },
 
   async videoToAnimation(context: Context, blob: Blob, range: { start: number; end: number; fps: number }, options: AnimationOptions) {
     const { videoFrames } = await import('./video-frames');
-    return animate(context, await videoFrames(blob, range, options.resize), { ...options, resize: { ...options.resize, mode: 'none' } });
+    return animate(context, await videoFrames(context, blob, range, options), { ...options, resize: { ...options.resize, mode: 'none' } });
   },
 });
 

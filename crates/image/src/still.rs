@@ -28,10 +28,7 @@ impl Raster {
     }
 }
 
-/// Decodes a still image and applies its EXIF orientation. `format` is a file
-/// extension, needed for formats without a signature such as TGA.
-#[wasm_bindgen]
-pub fn decode(bytes: &[u8], format: &str) -> Result<Raster, JsError> {
+fn reader<'a>(bytes: &'a [u8], format: &str) -> Result<ImageReader<Cursor<&'a [u8]>>, JsError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(err)?;
     if reader.format().is_none()
         && let Some(format) = ImageFormat::from_extension(format)
@@ -39,6 +36,21 @@ pub fn decode(bytes: &[u8], format: &str) -> Result<Raster, JsError> {
         reader.set_format(format);
     }
     reader.no_limits();
+    Ok(reader)
+}
+
+/// Width and height from the file's header, without decoding any pixels.
+#[wasm_bindgen]
+pub fn dimensions(bytes: &[u8], format: &str) -> Result<Vec<u32>, JsError> {
+    let (width, height) = reader(bytes, format)?.into_dimensions().map_err(err)?;
+    Ok(vec![width, height])
+}
+
+/// Decodes a still image and applies its EXIF orientation. `format` is a file
+/// extension, needed for formats without a signature such as TGA.
+#[wasm_bindgen]
+pub fn decode(bytes: &[u8], format: &str) -> Result<Raster, JsError> {
+    let reader = reader(bytes, format)?;
     let mut decoder = reader.into_decoder().map_err(err)?;
     let orientation = decoder.orientation().map_err(err)?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(err)?;

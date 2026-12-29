@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { expectedFor, parseChecksums } from '../src/lib/checksums';
+import { Budget, type Holder } from '../src/lib/memory';
 import { parsePages } from '../src/lib/page-ranges';
 
 const md5 = 'd41d8cd98f00b204e9800998ecf8427e';
@@ -25,4 +26,34 @@ test('reads page ranges', () => {
   expect(parsePages('4-', 5)).toEqual([3, 4]);
   expect(parsePages('6', 5)).toBeUndefined();
   expect(parsePages('3-1', 5)).toBeUndefined();
+});
+
+test('keeps jobs within the memory of a phone', async () => {
+  const evicted: Holder[] = [];
+  const holder = (): Holder => {
+    const made: Holder = { held: 0, busy: true, evict: () => evicted.push(made) };
+    return made;
+  };
+  const budget = new Budget(100, true);
+  const [first, second] = [holder(), holder()];
+  expect(await budget.take(first, 101, 'a')).toBe('denied');
+  expect(await budget.take(first, 70, 'a')).toBe('granted');
+
+  // The second waits until the first is idle, whose memory is then freed.
+  const waiting = budget.take(second, 60, 'a');
+  budget.settle();
+  expect(evicted).toEqual([]);
+  first.busy = false;
+  budget.settle();
+  expect(await waiting).toBe('granted');
+  expect(evicted).toEqual([first]);
+
+  // Memory is reused for the same kind of job only.
+  expect(await budget.take(second, 80, 'a')).toBe('granted');
+  expect(await budget.take(second, 30, 'b')).toBe('restart');
+  budget.drop(second);
+  expect(await budget.take(second, 30, 'b')).toBe('granted');
+
+  // Computers do not close tabs, so big jobs only have to run alone there.
+  expect(await new Budget(100, false).take(holder(), 500, 'a')).toBe('granted');
 });
