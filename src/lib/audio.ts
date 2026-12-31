@@ -1,5 +1,6 @@
 import type { AudioWorker } from '../workers/audio.worker';
 import { audioExtension, audioMime, lossyAudio, maxBitrate, type AudioDetails, type AudioOptions, type AudioResult, type Range } from './audio-options';
+import { loadMedia } from './media';
 import { CodedError, cores, Pool, type CallOptions } from './rpc';
 
 export const audioPool = new Pool<AudioWorker>(
@@ -49,11 +50,11 @@ const withFfmpeg: Partial<Record<AudioOptions['format'], (bitrate: number, optio
   wma: (bitrate) => ['-c:a', 'wmav2', '-b:a', `${Math.max(24, bitrate)}k`],
 };
 
-/** The browser's own AAC encoder saves loading ffmpeg. Gives nothing where there is none for these settings. */
+/** The browser's AAC encoder, or a small one in its place, saves loading ffmpeg. Gives nothing where there is none for these settings. */
 async function browserAac(wav: Blob, { rate: sampleRate, channels }: { rate: number; channels: number }, bitrate: number, call: AudioCall): Promise<Blob | undefined> {
   // The encoder of Windows quietly changes any other rate to one of these.
   if (![96, 128, 160, 192].includes(bitrate) || typeof AudioEncoder === 'undefined') return undefined;
-  const { BlobSource, BufferTarget, canEncodeAudio, Conversion, Input, Mp4OutputFormat, Output, Quality, WAVE } = await import('mediabunny');
+  const { BlobSource, BufferTarget, canEncodeAudio, Conversion, Input, Mp4OutputFormat, Output, Quality, WAVE } = await loadMedia();
   const quality = new Quality({ bitrate: bitrate * 1000 });
   if (!(await canEncodeAudio('aac', { numberOfChannels: channels, sampleRate, quality }))) return undefined;
   const target = new BufferTarget();

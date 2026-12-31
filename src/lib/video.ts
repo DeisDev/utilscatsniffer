@@ -1,4 +1,5 @@
 import type { MediaDetails } from './ffmpeg';
+import { loadMedia } from './media';
 import { mobile, trackWork } from './memory';
 import { CodedError } from './rpc';
 import { scratch } from './scratch';
@@ -316,7 +317,7 @@ async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, r
 async function encodeInBrowser(file: File, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   call.signal?.throwIfAborted();
   call.onProgress?.(0);
-  const media = await import('mediabunny');
+  const media = await loadMedia();
   const { width, height, videoBitrate: bitrate } = planned;
   const webm = options.format === 'webm';
   const codec = webm ? 'vp9' : 'avc';

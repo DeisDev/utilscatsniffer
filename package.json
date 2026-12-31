@@ -29,6 +29,7 @@
     "@jsquash/oxipng": "^3.0.0",
     "@jsquash/webp": "^2.0.0",
     "@matbee/libreoffice-converter": "^2.7.2",
+    "@mediabunny/aac-encoder": "^1.66.8",
     "@playwright/test": "^1.66.1",
     "@tesseract.js-data/ara": "^1.0.0",
     "@tesseract.js-data/ces": "^1.0.0",
