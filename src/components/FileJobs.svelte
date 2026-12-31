@@ -21,8 +21,12 @@
     warning?: (job: Job<R, E>) => string | undefined;
     preview: Snippet<[Job<R, E>]>;
     options: Snippet;
+    /** Off when a different size says nothing, because the format is another one. */
+    comparable?: boolean;
+    /** Another way to add files. */
+    extra?: Snippet;
   }
-  let { tool, list, accepts, nameFor, auto = $bindable(), detail, warning, preview, options }: Props = $props();
+  let { tool, list, accepts, nameFor, auto = $bindable(), detail, warning, preview, options, comparable = true, extra }: Props = $props();
 
   let input: HTMLInputElement;
   let dragging = $state(false);
@@ -103,7 +107,7 @@
       case 'error':
         return t('files.failed');
       case 'done':
-        return formatChange(job.file.size, job.result!.blob.size);
+        return comparable ? formatChange(job.file.size, job.result!.blob.size) : t('files.done');
       default:
         return t('files.waiting');
     }
@@ -170,6 +174,7 @@
         <strong>{dragging ? t('files.dropRelease') : t('files.dropHere')}</strong>
         <span>{t('files.dropOr')}</span>
       </button>
+      {@render extra?.()}
     {:else}
       <div class="toolbar">
         <button type="button" onclick={() => input.click()}><Icon name="add" />{t('files.add')}</button>
@@ -189,6 +194,7 @@
         </div>
       </div>
 
+      {@render extra?.()}
       <div class={['list files', { dragging }]}>
         <table>
           <caption class="visually-hidden">{t('files.list')}</caption>
@@ -268,7 +274,7 @@
       {t('files.summary', { count: list.jobs.length })}
     {/if}
   </span>
-  {#if totals.after}
+  {#if totals.after && comparable}
     <span>{t('files.summarySaved', { before: formatBytes(totals.before), after: formatBytes(totals.after), change: formatChange(totals.before, totals.after) })}</span>
   {/if}
   <span>{t('site.privacy')}</span>
@@ -312,12 +318,13 @@
   /* Files and preview side by side when both fit. */
   @media (min-width: 90rem) {
     .filled {
-      grid-template-columns: minmax(26rem, 2fr) minmax(0, 3fr);
+      grid-template-columns: minmax(30rem, 2fr) minmax(0, 3fr);
       align-items: start;
     }
 
     .filled > .toolbar,
-    .filled > .note {
+    .filled > .note,
+    .filled > :global(.google) {
       grid-column: 1 / -1;
     }
 

@@ -32,7 +32,7 @@ export function unique(name: string, used: Set<string>): string {
   return candidate;
 }
 
-export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'archives' | 'checksums';
+export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'documents' | 'slides' | 'sheets' | 'archives' | 'checksums';
 
 const extensions: Record<Tool, string> = {
   images: 'png apng jpg jpeg jfif jpe webp avif heic heif jxl svg bmp dib ico tif tiff tga qoi pnm pbm pgm ppm pam hdr exr dds ff',
@@ -40,6 +40,9 @@ const extensions: Record<Tool, string> = {
   audio: 'mp3 wav wave ogg oga opus flac m4a m4b aac aif aiff aifc caf wma amr ac3 eac3 dts ape wv tta mka mp2 mp1 weba au ra spx alac',
   video: 'mp4 m4v mov webm mkv avi wmv flv mpg mpeg ts m2ts mts 3gp 3g2 ogv vob asf mxf f4v divx',
   pdf: 'pdf',
+  documents: 'docx docm dotx dotm doc dot odt ott fodt rtf txt text md markdown html htm xhtml epub wps gdoc',
+  slides: 'pptx pptm ppsx ppsm potx potm ppt pps pot odp otp fodp gslides',
+  sheets: 'xlsx xlsm xltx xltm xlsb xls xlt ods ots fods csv tsv tab json gsheet',
   archives: 'zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst lzma cab iso jar apk cbz cbr cpio deb rpm xpi vsix nupkg',
   checksums: 'md5 sha1 sha224 sha256 sha384 sha512 sha3 blake2 b2sum blake3 b3sum xxh64 sfv crc32 sum',
 };

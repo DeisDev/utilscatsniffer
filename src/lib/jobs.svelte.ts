@@ -67,8 +67,9 @@ export class JobList<R extends { blob: Blob }, O extends object, E = undefined> 
     }
   }
 
+  /** Passwords are never written down. */
   remember() {
-    localStorage.setItem(this.storageKey, JSON.stringify(this.options));
+    localStorage.setItem(this.storageKey, JSON.stringify(this.options, (name, value) => (name === 'password' ? undefined : value)));
   }
 
   reset() {

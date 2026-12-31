@@ -14,7 +14,7 @@
     "title": "File tools",
     "welcome": "Cat Sniffer's",
     "heading": "Utilities",
-    "description": "Free tools to convert and compress images, GIFs, audio, video, PDFs and archives. Everything runs in your browser, and your files never leave your computer.",
+    "description": "Free tools to convert and compress images, GIFs, audio, video, PDFs, Office files and archives. Everything runs in your browser, and your files never leave your computer.",
     "intro": "Convert, compress and check files without uploading them.",
     "drop": "Drop a file here",
     "dropHint": "I’ll open the right tool for it.",
@@ -55,6 +55,24 @@
       "description": "Merge, split, reorder, rotate, compress and password-protect PDFs, or turn pages into pictures and back.",
       "short": "Merge, split and compress"
     },
+    "documents": {
+      "name": "Documents",
+      "title": "Document converter",
+      "description": "Convert Word, Google Docs, OpenDocument, RTF, Markdown, EPUB and PDF files, get their pictures, or make them smaller.",
+      "short": "Convert Word and Google Docs"
+    },
+    "slides": {
+      "name": "Slides",
+      "title": "Slides converter",
+      "description": "Turn PowerPoint, Google Slides and OpenDocument presentations into PDFs, pictures or other formats, or make them smaller.",
+      "short": "Convert PowerPoint and Google Slides"
+    },
+    "sheets": {
+      "name": "Sheets",
+      "title": "Spreadsheet converter",
+      "description": "Convert between Excel, Google Sheets, OpenDocument, CSV, JSON, HTML and Markdown, or make a PDF.",
+      "short": "Convert Excel, CSV and Google Sheets"
+    },
     "archives": {
       "name": "Archives",
       "title": "Archive tools",
@@ -94,6 +112,7 @@
     "working": "Working…",
     "loading": "Loading converter…",
     "outdated": "Settings changed",
+    "done": "Done",
     "failed": "Failed",
     "progress": "Progress of {name}",
     "summaryEmpty": "No files yet",
@@ -103,6 +122,7 @@
     "wrongTool": "{name} belongs in {tool}.",
     "wrongToolOpen": "Open it there",
     "dismiss": "Dismiss",
+    "reload": "Reload",
     "crashed": "The page ran out of memory and had to reload. Try a smaller size or fewer files."
   },
   "errors": {
@@ -117,6 +137,12 @@
     "wrongPassword": "That password is wrong.",
     "volume": "This is one part of a split archive. Split archives can’t be opened here.",
     "archive": "This archive is damaged or not a supported format.",
+    "download": "The converter could not be downloaded. Check your connection and try again.",
+    "notIsolated": "The converter isn’t set up yet. Reload the page once and try again.",
+    "googlePrivate": "Google won’t hand out this file without signing in. Download it from Google, then add it here, or set sharing to “Anyone with the link”.",
+    "noPictures": "There are no pictures in this file.",
+    "sameOld": "Only newer files can be made smaller, such as DOCX, PPTX, XLSX and ODT. Convert it to one of those first.",
+    "sheetTooBig": "This is bigger than an Excel sheet can be.",
     "unknown": "Something went wrong: {detail}"
   },
   "options": {
@@ -198,6 +224,9 @@
     "fit": "Fit",
     "divider": "Compare original and result",
     "waiting": "The result shows up here.",
+    "pageOf": "Page {page} of {count}",
+    "previous": "Previous page",
+    "next": "Next page",
     "none": "This file can’t be previewed."
   },
   "gif": {
@@ -311,7 +340,6 @@
     "keepMetadataHint": "Includes recording date and location.",
     "useCurrent": "Use current position",
     "slow": "Video encoding is slow in this window. Reload the page once to use all processor cores.",
-    "reload": "Reload",
     "discord": "Discord",
     "email": "Email"
   },
@@ -360,6 +388,61 @@
     "password": "Password",
     "unlock": "Open",
     "cancel": "Cancel"
+  },
+  "office": {
+    "formats": {
+      "pdf": "PDF",
+      "docx": "Word (DOCX)",
+      "odt": "OpenDocument (ODT)",
+      "doc": "Word 97–2003 (DOC)",
+      "rtf": "Rich text (RTF)",
+      "txt": "Plain text",
+      "md": "Markdown",
+      "html": "Web page (HTML)",
+      "epub": "E-book (EPUB)",
+      "pictures": "Pages as pictures",
+      "media": "Only the pictures inside",
+      "same": "Same format, but smaller",
+      "pptx": "PowerPoint (PPTX)",
+      "odp": "OpenDocument (ODP)",
+      "ppt": "PowerPoint 97–2003 (PPT)",
+      "xlsx": "Excel (XLSX)",
+      "csv": "CSV",
+      "tsv": "TSV",
+      "ods": "OpenDocument (ODS)",
+      "xls": "Excel 97–2003 (XLS)",
+      "json": "JSON"
+    },
+    "sameHint": "Compresses the pictures inside. Text and layout stay the same.",
+    "mediaHint": "Saves the original pictures, not the pages.",
+    "oldHint": "Only for old programs. Newer formats keep more.",
+    "separator": "Separator",
+    "comma": "Comma",
+    "semicolon": "Semicolon",
+    "bar": "Vertical bar",
+    "withNotes": "Add pages with speaker notes",
+    "onePage": "Fit each sheet on one page",
+    "pictureQuality": "Picture quality",
+    "longest": "Largest picture",
+    "pixels": "{count} pixels",
+    "password": "Password for locked files",
+    "archive": "For long-term storage (PDF/A)",
+    "archiveHint": "Some offices and archives ask for this.",
+    "sheet": "Sheet",
+    "firstRows": "First {count} rows",
+    "showPreview": "Show preview",
+    "showLayout": "Show real layout",
+    "slideNumber": "Slide {number}",
+    "notesHeading": "Notes:",
+    "slideCount": { "one": "{count} slide", "other": "{count} slides" },
+    "sheetCount": { "one": "{count} sheet", "other": "{count} sheets" },
+    "pictureCount": { "one": "{count} picture", "other": "{count} pictures" },
+    "google": "Or paste a link to a Google Docs, Slides or Sheets file",
+    "googleOpen": "Open",
+    "googleBusy": "Opening…",
+    "googleInvalid": "Paste a link that starts with https://docs.google.com/.",
+    "googleDirect": "Download it from Google",
+    "reload": "Reload the page once to finish setting up the converter."
   },
   "archives": {
     "tabCreate": "Create",
@@ -440,6 +523,10 @@
       "tags": "Song tags and cover art",
       "pdfEdit": "Editing PDFs",
       "pdfShow": "Showing PDF pages",
+      "office": "Converting office files",
+      "word": "Reading Word files as text",
+      "markdown": "Reading Markdown",
+      "sheets": "Reading and writing spreadsheets",
       "archiveRead": "Opening archives",
       "archiveWrite": "Writing archives",
       "hashes": "Checksums",

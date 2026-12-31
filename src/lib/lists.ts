@@ -5,6 +5,8 @@ import type { MediaDetails } from './ffmpeg';
 import { convertAnimation, convertImage, videoToAnimation } from './images';
 import { animationDefaults, imageDefaults, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
 import { JobList } from './jobs.svelte';
+import { convertOffice } from './office';
+import { officeDefaults, type OfficeFormat, type OfficeKind, type OfficeOptions, type OfficeResult } from './office-options';
 import { convertVideo, probeVideo } from './video';
 import { videoDefaults, type VideoOptions, type VideoResult } from './video-options';
 
@@ -22,6 +24,13 @@ export const audio = new JobList<AudioResult, AudioOptions, Range>(
   (job, options, call, range) => convertAudio(job.file, options, range, call),
   () => ({ start: 0, end: 0 }),
 );
+
+const office = (kind: OfficeKind, format: OfficeFormat) =>
+  new JobList<OfficeResult, OfficeOptions>(kind, officeDefaults(format), (job, options, call) => convertOffice(job.file, kind, options, call));
+
+export const documents = office('documents', 'pdf');
+export const slides = office('slides', 'pdf');
+export const sheets = office('sheets', 'xlsx');
 
 const videoDetails = new WeakMap<File, Promise<MediaDetails>>();
 

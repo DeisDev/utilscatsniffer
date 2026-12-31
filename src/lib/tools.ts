@@ -7,6 +7,9 @@ export const tools: { id: Tool; icon: string }[] = [
   { id: 'audio', icon: 'sound' },
   { id: 'video', icon: 'film' },
   { id: 'pdf', icon: 'page_white_acrobat' },
+  { id: 'documents', icon: 'page_white_word' },
+  { id: 'slides', icon: 'page_white_powerpoint' },
+  { id: 'sheets', icon: 'page_white_excel' },
   { id: 'archives', icon: 'page_white_zip' },
   { id: 'checksums', icon: 'shield' },
 ];

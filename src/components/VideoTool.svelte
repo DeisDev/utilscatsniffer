@@ -1,39 +1,24 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import type { Range } from '../lib/audio-options';
   import { rename } from '../lib/files';
   import { t } from '../lib/i18n';
   import type { Job } from '../lib/jobs.svelte';
-  import { reloadOnce } from '../lib/isolation';
   import { videos as list } from '../lib/lists';
   import { mobile } from '../lib/memory';
   import { videoFormats, videoHeights, type VideoResult } from '../lib/video-options';
   import FileJobs from './FileJobs.svelte';
   import Goal from './Goal.svelte';
-  import Icon from './Icon.svelte';
+  import IsolationNote from './IsolationNote.svelte';
   import Slider from './Slider.svelte';
   import VideoPreview from './VideoPreview.svelte';
 
   const id = $props.id();
   const o = $derived(list.options);
-  let slow = $state(false);
-
-  onMount(() => {
-    // Only happens when the page was in use before its first reload was due.
-    if (crossOriginIsolated || mobile) return;
-    navigator.serviceWorker?.ready.then(() => (slow = list.jobs.length > 0 || !reloadOnce()));
-  });
 
   const nameFor = (job: Job<VideoResult, Range>) => rename(job.file.name, job.result?.format ?? o.format);
 </script>
 
-{#if slow && o.engine !== 'fast' && o.mode !== 'copy'}
-  <div class="note slow" role="status">
-    <Icon name="information" />
-    <span>{t('video.slow')}</span>
-    <button type="button" onclick={() => location.reload()}>{t('video.reload')}</button>
-  </div>
-{/if}
+{#if !mobile && o.engine !== 'fast' && o.mode !== 'copy'}<IsolationNote text={t('video.slow')} busy={() => list.jobs.length > 0} />{/if}
 
 <FileJobs
   tool="video"
@@ -158,9 +143,3 @@
     </details>
   {/snippet}
 </FileJobs>
-
-<style>
-  .slow {
-    margin-block-end: .75rem;
-  }
-</style>

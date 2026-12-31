@@ -42,6 +42,9 @@ declare module 'libheif-js/libheif-wasm/libheif.wasm?url' {
   const url: string;
   export default url;
 }
+declare module 'mammoth/mammoth.browser.min.js' {
+  export { default } from 'mammoth';
+}
 declare module 'wasm-media-encoders/wasm/mp3?url' {
   const url: string;
   export default url;

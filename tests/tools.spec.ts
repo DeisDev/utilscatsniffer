@@ -175,6 +175,48 @@ test('makes a PDF from a picture', async ({ page }) => {
   expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
 });
 
+test('converts Word documents', async ({ page }) => {
+  await open(page, 'documents', fixture('letter.docx'));
+  const format = page.getByRole('combobox', { name: 'Format' });
+  await format.selectOption('md');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const text = (await download(page, 'Save letter.md')).bytes.toString();
+  expect(text).toContain('# Cat facts');
+  expect(text).toContain('Cats **sleep** a lot.');
+  expect(text).toContain('| A | B |');
+
+  await format.selectOption('pdf');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save letter.pdf');
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+});
+
+test('converts slides with a picture', async ({ page }) => {
+  await open(page, 'slides', fixture('talk.pptx'));
+  const format = page.getByRole('combobox', { name: 'Format' });
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  await download(page, 'Save talk.pdf');
+  await format.selectOption('txt');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const text = (await download(page, 'Save talk.txt')).bytes.toString();
+  expect(text).toContain('Cat 2');
+  expect(text).toContain('Say hello');
+});
+
+test('converts CSV to Excel and back', async ({ page }) => {
+  const csv = 'name;code\r\nMinka;007\r\n';
+  await open(page, 'sheets');
+  await choose(page, { name: 'cats.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save cats.xlsx');
+  await page.getByRole('button', { name: 'Clear list' }).click();
+  await choose(page, { name: 'back.xlsx', mimeType: '', buffer: bytes });
+  await page.getByRole('combobox', { name: 'Format' }).selectOption('csv');
+  await page.getByLabel('Separator').selectOption(';');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  expect((await download(page, 'Save back.csv')).bytes.toString()).toBe(`\ufeff${csv}`);
+});
+
 test('opens the right tool from the home page and verifies a checksum', async ({ page }) => {
   await open(page, '', fixture('tone.ogg'));
   await expect(page).toHaveURL('/audio');

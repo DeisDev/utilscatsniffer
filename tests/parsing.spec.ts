@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { parseGoogle } from '../src/lib/google';
 import { expectedFor, parseChecksums } from '../src/lib/checksums';
 import { Budget, type Holder } from '../src/lib/memory';
 import { parsePages } from '../src/lib/page-ranges';
@@ -78,4 +79,11 @@ test('finds the best quality that fits a size', async () => {
     expect(fits).toBeUndefined();
     expect(smallest.quality).toBe(40);
   }
+});
+
+test('understands links to Google files', () => {
+  const id = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+  expect(parseGoogle(`https://docs.google.com/spreadsheets/u/0/d/${id}/edit#gid=0`)).toMatchObject({ tool: 'sheets', extension: 'xlsx' });
+  expect(parseGoogle(`https://docs.google.com/document/d/${id}`)?.url).toBe(`https://docs.google.com/document/d/${id}/export?format=docx`);
+  expect(parseGoogle('https://example.com/document/d/123')).toBeUndefined();
 });

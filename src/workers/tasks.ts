@@ -9,6 +9,12 @@ export const tasks = {
 
   shrinkPicture: async (...args: Parameters<typeof shrinkPicture>) => (await import('./picture')).shrinkPicture(...args),
 
+  async unpack(packed: Uint8Array, size: number): Promise<Uint8Array<ArrayBuffer>> {
+    const { default: init, unpack } = await import('../wasm/unpack/unpack.js');
+    await init({ module_or_path: (await import('../wasm/unpack/unpack_bg.wasm?url')).default });
+    return unpack(packed, size) as Uint8Array<ArrayBuffer>;
+  },
+
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
 
   /** Draws a frame with a palette, or with one of its own when that is empty. */
