@@ -1,4 +1,4 @@
-export const imageFormats = ['webp', 'jpeg', 'png', 'avif', 'jxl', 'gif', 'ico', 'bmp', 'tiff', 'tga', 'qoi'] as const;
+export const imageFormats = ['webp', 'jpeg', 'png', 'avif', 'jxl', 'gif', 'ico', 'bmp', 'tiff', 'tga', 'qoi', 'svg', 'favicon'] as const;
 export type ImageFormat = (typeof imageFormats)[number];
 
 export interface ResizeOptions {
@@ -26,6 +26,11 @@ export interface ImageOptions {
   keepExif: boolean;
   rotate: 0 | 90 | 180 | 270;
   flip: boolean;
+  /** How a picture is traced to SVG. Detail goes from 1 to 100. */
+  detail: number;
+  shapes: 'curves' | 'lines' | 'pixels';
+  /** The most colors a drawing has, or 0 to let the picture decide. */
+  inks: number;
   resize: ResizeOptions;
 }
 
@@ -72,6 +77,9 @@ export const imageDefaults: ImageOptions = {
   keepExif: false,
   rotate: 0,
   flip: false,
+  detail: 70,
+  shapes: 'curves',
+  inks: 0,
   resize: resizeDefaults,
 };
 
@@ -95,11 +103,11 @@ export const lossyFormats: readonly string[] = ['webp', 'jpeg', 'avif', 'jxl', '
 export const opaqueFormats: readonly string[] = ['jpeg'];
 export const exifFormats: readonly string[] = ['jpeg', 'png', 'webp'];
 /** Formats every current browser can show. */
-export const viewable: readonly string[] = ['webp', 'jpeg', 'png', 'avif', 'gif', 'ico', 'bmp'];
+export const viewable: readonly string[] = ['webp', 'jpeg', 'png', 'avif', 'gif', 'ico', 'bmp', 'svg'];
 
-export const imageExtension = (format: string) => (format === 'jpeg' ? 'jpg' : format);
+export const imageExtension = (format: string) => (format === 'jpeg' ? 'jpg' : format === 'favicon' ? 'zip' : format);
 
-const mime: Record<string, string> = { ico: 'image/x-icon', tga: 'image/x-tga', qoi: 'image/qoi' };
+const mime: Record<string, string> = { ico: 'image/x-icon', tga: 'image/x-tga', qoi: 'image/qoi', svg: 'image/svg+xml' };
 export const imageMime = (format: string) => mime[format] ?? `image/${format}`;
 
 /** Output size in pixels for a resize setting. */

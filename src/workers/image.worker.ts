@@ -81,6 +81,15 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     return image;
   };
 
+  if (format === 'svg') {
+    const { traceSvg } = await import('./drawing');
+    return {
+      blob: toBlob(await traceSvg(await at(Math.min(1, Math.sqrt(2e6 / (width * height)))), width, height, options), format),
+      format, width, height, sourceWidth: source.width, sourceHeight: source.height, frames: 1, fits: true, flattened: frames > 1,
+      sourcePreview: viewable.includes(sourceFormat) || (sourceFormat === 'jxl' && (await showsJxl())) ? undefined : await preview(source),
+    };
+  }
+
   let made: Uint8Array;
   let quality: number | undefined;
   let final = { width, height };
@@ -220,6 +229,23 @@ function turn(image: Pixels, rotate: number, flip: boolean): Pixels {
 
 const handlers = serve({
   convert,
+
+  /** Everything a website needs to have an icon. */
+  async icons(context: Context, blob: Blob, name: string, options: ImageOptions) {
+    const measured = await measure(blob, name);
+    await reserveStill(context, blob, measured, 'png', { ...options, resize: { ...options.resize, mode: 'none' } });
+    cache = undefined;
+    const source = await decodeStill(blob, name);
+    context.progress(0.3);
+    const { makeIcons } = await import('./drawing');
+    const files = await makeIcons(turn(source, options.rotate, options.flip), options.background);
+    return { files, sourceWidth: source.width, sourceHeight: source.height, sourcePreview: viewable.includes(measured.format) ? undefined : await preview(source) };
+  },
+
+  async shrinkSvg(_: Context, svg: string): Promise<Blob> {
+    const { shrinkSvg } = await import('./drawing');
+    return toBlob(new TextEncoder().encode(await shrinkSvg(svg)), 'svg');
+  },
 
   async animation(context: Context, blob: Blob, name: string, key: string, options: AnimationOptions) {
     const measured = await measure(blob, name);

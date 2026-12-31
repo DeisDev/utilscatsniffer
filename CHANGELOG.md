@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Convert, resize and compress images, with a quality or a file size to aim for.
+- Turn pictures into SVG drawings, and make SVG files smaller.
+- Make website icons from a picture.
 - Compress GIFs, and make them from videos or pictures.
 - Pick a ready-made size limit for Steam Workshop icons and screenshots.
 - Convert, trim, join and record audio, and change its volume, sample rate and bit depth.

@@ -82,6 +82,25 @@ function difference(page: Page, before: Buffer, after: Buffer) {
   }, [before, after].map((file) => file.toString('base64')));
 }
 
+test('traces a picture to SVG and makes the drawing smaller', async ({ page }) => {
+  await open(page, 'images', fixture('picture.png'));
+  await page.getByLabel('Format').selectOption('svg');
+  const traced = await download(page, 'Save picture.svg');
+  expect(traced.bytes.toString()).toMatch(/^<svg|^<\?xml/);
+  expect(traced.bytes.toString().match(/<path/g)!.length).toBeGreaterThan(20);
+  const drawing = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><!-- note --><rect x="0.000001" width="100.00000" height="50" fill="#ff0000"/></svg>';
+  await choose(page, { name: 'box.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(drawing) });
+  const small = await download(page, 'Save box.svg');
+  expect(small.bytes.length).toBeLessThan(drawing.length * 0.8);
+});
+
+test('makes the icons a website needs', async ({ page }) => {
+  await open(page, 'images', fixture('picture.png'));
+  await page.getByLabel('Format').selectOption('favicon');
+  const { bytes } = await download(page, 'Save picture.zip');
+  for (const name of ['favicon.ico', 'apple-touch-icon.png', 'icon-512.png', 'site.webmanifest', 'head.html']) expect(bytes.includes(name)).toBe(true);
+});
+
 test('compresses a photo-sized PNG with and without fewer colors', async ({ page }) => {
   await open(page, 'images');
   await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('png');

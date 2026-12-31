@@ -89,7 +89,30 @@
       </fieldset>
     {/if}
 
-    <ResizeFields bind:resize={list.options.resize} />
+    {#if o.format === 'svg'}
+      <fieldset>
+        <legend>{t('images.drawing')}</legend>
+        <div class="fields">
+          <div class="field">
+            <label for="{id}-shapes">{t('images.shapes')}</label>
+            <select id="{id}-shapes" bind:value={list.options.shapes}>
+              {#each ['curves', 'lines', 'pixels'] as const as shapes (shapes)}<option value={shapes}>{t(`images.shapesList.${shapes}`)}</option>{/each}
+            </select>
+          </div>
+          <div class="field">
+            <label for="{id}-inks">{t('images.colors')}</label>
+            <select id="{id}-inks" bind:value={list.options.inks}>
+              <option value={0}>{t('gif.colorsAuto')}</option>
+              <option value={2}>{t('images.blackWhite')}</option>
+              {#each [4, 8, 16, 32] as count (count)}<option value={count}>{count}</option>{/each}
+            </select>
+          </div>
+          {#if o.shapes !== 'pixels'}<Slider label={t('images.detail')} bind:value={list.options.detail} min={1} max={100} />{/if}
+          <span class="hint">{t('images.drawingHint')}</span>
+        </div>
+      </fieldset>
+    {/if}
+    {#if o.format === 'favicon'}<p class="hint">{t('images.faviconHint')}</p>{:else}<ResizeFields bind:resize={list.options.resize} />{/if}
 
     <details class="panel">
       <summary>{t('options.advanced')}</summary>
@@ -115,7 +138,7 @@
         {#if o.format === 'png' || o.format === 'gif' || o.format === 'same'}
           <Slider label={t('images.dither')} bind:value={() => Math.round(o.dither * 100), (v) => (list.options.dither = v / 100)} min={0} max={100} unit="%" />
         {/if}
-        {#if opaqueFormats.includes(o.format) || o.format === 'same'}
+        {#if opaqueFormats.includes(o.format) || o.format === 'favicon' || o.format === 'same'}
           <div class="field">
             <label for="{id}-background">{t('images.background')}</label>
             <input id="{id}-background" type="color" bind:value={list.options.background} />

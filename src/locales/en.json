@@ -29,7 +29,7 @@
     "images": {
       "name": "Images",
       "title": "Image converter",
-      "description": "Convert and compress PNG, JPEG, WebP, AVIF, JPEG XL, HEIC, TIFF and more. Set a quality or a file size.",
+      "description": "Convert and compress PNG, JPEG, WebP, AVIF, JPEG XL, HEIC, SVG and more. Set a quality or a file size.",
       "short": "Convert, compress and resize"
     },
     "gif": {
@@ -234,6 +234,13 @@
   "images": {
     "colors": "Colors",
     "dither": "Dithering",
+    "drawing": "Drawing",
+    "shapes": "Made of",
+    "shapesList": { "curves": "Curves", "lines": "Straight lines", "pixels": "Squares, for pixel art" },
+    "blackWhite": "Black and white",
+    "detail": "Detail",
+    "drawingHint": "Works best with logos, icons and drawings.",
+    "faviconHint": "You get a ZIP with every size that websites need, and the lines to put in your page.",
     "background": "Background for transparent areas",
     "keepExif": "Keep photo details",
     "keepExifHint": "Includes camera and location data.",
@@ -270,7 +277,9 @@
       "bmp": "BMP",
       "tiff": "TIFF",
       "tga": "TGA",
-      "qoi": "QOI"
+      "qoi": "QOI",
+      "svg": "SVG (drawing)",
+      "favicon": "Website icon (favicon)"
     }
   },
   "preview": {
@@ -775,6 +784,8 @@
       "scans": "Reading text in pictures",
       "data": "Reading and writing data files",
       "compare": "Comparing texts",
+      "trace": "Turning pictures into drawings",
+      "svg": "Shrinking drawings",
       "word": "Reading Word files as text",
       "markdown": "Reading Markdown",
       "sheets": "Reading and writing spreadsheets",
