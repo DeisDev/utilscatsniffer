@@ -175,7 +175,8 @@ export async function animate(
   const steps = timeline(frames.delays, options);
   const [width, height] = outputSize(frames.width, frames.height, options.resize);
   const rust = await loadRust();
-  const lanes = Math.min(8, context.threads);
+  // Phones only have a little to spare for helpers.
+  const lanes = Math.max(1, Math.min(8, context.threads > 1 ? context.lanes : Math.min(context.lanes, Math.floor(200e6 / (20e6 + width * height * 30)))));
   let builder: { id: string; colors?: string; value: InstanceType<typeof rust.GifBuilder> } | undefined;
   let round = 0;
   const report = (value: number) => context.progress(options.mode === 'size' ? 1 - 0.8 ** (round + value) : value);
@@ -198,8 +199,9 @@ export async function animate(
     // Size searches mostly change `lossy`, so the colors are kept.
     if (builder.colors !== String(colors)) {
       const palette = options.framePalettes ? new Uint8Array() : value.palette(colors);
-      const made = await runAll('remap', value.length, (i) => [value.frame(i), w, h, palette, colors, options.dither], {
+      const made = await runAll('remap', value.length, (i) => [value.frame(i), w, h, palette.slice(), colors, options.dither], {
         lanes,
+        give: true,
         onDone: (done) => report((done / value.length) * 0.5),
       });
       made.forEach(({ palette, indices }, i) => value.set_indices(i, palette, indices));
@@ -208,6 +210,7 @@ export async function animate(
     const pieces = value.plan(lossy);
     const packed = await runAll('pack', pieces, (i) => [value.piece_pixels(i), value.piece_palette(i), lossy], {
       lanes,
+      give: true,
       onDone: (done) => report(0.5 + (done / pieces) * 0.5),
     });
     return value.finish(packed);

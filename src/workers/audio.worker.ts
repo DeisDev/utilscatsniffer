@@ -7,9 +7,11 @@ import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
 import { runWhile } from './crew';
+import { free } from './free';
 import { frameLength, joinMp3, Mp3Header, mp3Rate, type Mp3Settings } from './mp3';
 import { OggJoin } from './ogg';
 import { Parts } from './parts';
+import { editTags } from './tagging';
 
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= initAudio({ module_or_path: wasmUrl }));
@@ -70,7 +72,7 @@ function encodeRust(context: Context, blob: Blob, ext: string, format: string, b
 }
 
 /** A helper takes a moment to start, which short sounds do not make up for. */
-const lanesFor = (context: Context, blob: Blob, ext: string) => Math.min(8, context.threads, Math.ceil((rust.probe(source(blob), ext).duration || 600) / 15));
+const lanesFor = (context: Context, blob: Blob, ext: string) => Math.min(8, context.lanes, Math.ceil((rust.probe(source(blob), ext).duration || 600) / 15));
 
 function nextSamples(job: rust.AudioJob): Uint8Array | undefined {
   let samples = job.step();
@@ -96,7 +98,7 @@ async function encodeFlac(context: Context, blob: Blob, ext: string, format: str
         blocks += samples.length / 4 / channels / 4096;
         return [samples, channels, rate, bits, first];
       },
-      { lanes, onDone: () => context.progress(job.progress) },
+      { lanes, give: true, onDone: () => context.progress(job.progress) },
     );
     if (made.length) {
       const smallest = made.reduce((least, part) => Math.min(least, part.smallest), Infinity);
@@ -124,7 +126,7 @@ async function encodeOpus(context: Context, blob: Blob, ext: string, bitrate: nu
         const samples = nextSamples(job);
         return samples && [samples, channels, bitrate * 1000, count++ > 0];
       },
-      { lanes, onDone: () => context.progress(job.progress) },
+      { lanes, give: true, onDone: () => context.progress(job.progress) },
     );
     const parts = new Parts();
     made.forEach((packets, i) => parts.push(job.join(packets, i === made.length - 1)));
@@ -165,10 +167,13 @@ function cutter(job: rust.AudioJob, keep: number, lead: number, tail: number) {
           all.set(block, at);
           at += block.length;
         }
+        free(...list);
         return all;
       });
-      const piece = { samples: ended ? held : held.map((samples) => samples.slice(0, wanted)), lead: before, last: ended };
-      held = held.map((samples) => samples.slice(before + keep - lead));
+      const whole = held;
+      held = whole.map((samples) => samples.slice(before + keep - lead));
+      const piece = { samples: ended ? whole : whole.map((samples) => samples.slice(0, wanted)), lead: before, last: ended };
+      if (!ended) free(...whole);
       before = lead;
       return piece;
     },
@@ -187,7 +192,7 @@ async function encodeMp3(context: Context, lanes: number, job: rust.AudioJob, se
       const piece = cut.next();
       return piece && [piece.samples, rate, settings, piece.lead / frame, piece.last ? Infinity : mp3Piece];
     },
-    { lanes, onDone: () => context.progress(job.progress) },
+    { lanes, give: true, onDone: () => context.progress(job.progress) },
   );
   const parts = new Parts();
   const header = new Mp3Header();
@@ -345,11 +350,9 @@ const handlers = serve({
 
   /** Returns `target` with the tags and cover of `original`, when there are any. */
   async copyTags(_: Context, original: Blob, target: Blob): Promise<Blob> {
-    // Tag editing needs the whole file in memory.
-    if (target.size > 500e6) return target;
     await load();
-    const tagged = rust.copy_tags(source(original), new Uint8Array(await target.arrayBuffer()));
-    return tagged ? new Blob([tagged as Uint8Array<ArrayBuffer>], { type: target.type }) : target;
+    const tagged = await editTags(target, (file) => rust.copy_tags(source(original), file));
+    return tagged.slice(0, undefined, target.type);
   },
 });
 

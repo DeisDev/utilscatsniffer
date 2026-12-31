@@ -175,7 +175,7 @@ export async function reserveStill(
   if (to !== from || options.rotate || options.flip) bytes += to * 8;
   const threaded = format === 'jxl' ? (await import('./jxl')).threadedCost(to, options, context.threads) : undefined;
   const once = to * (threaded ?? ((options.lossless && encodingLossless[format]) || encoding[format] || 19));
-  const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.2e9;
+  const room = context.memory * 0.4;
   // A size search tries several qualities at the same time. Encoders with threads spread each one over the cores instead.
   const lanes = options.mode === 'size' && format !== 'avif' && !threaded ? Math.max(1, Math.min(6, context.threads, Math.floor(room / once))) : 1;
   // Previews are PNG copies, and a JPEG XL result is decoded for its own.

@@ -25,7 +25,7 @@ async function start(context: Context) {
   await context.reserve(800e6, 'office').catch(() => {
     throw new CodedError('officeMemory');
   });
-  const files = streamParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.threads, onProgress: context.progress });
+  const files = streamParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.lanes, onProgress: context.progress });
   const take = async (name: string) => {
     const bytes = await files.get(name)!;
     files.delete(name);

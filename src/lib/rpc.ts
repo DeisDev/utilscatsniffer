@@ -4,8 +4,12 @@ import { budget, mobile, trackWork, type Holder } from './memory';
 export interface Context {
   /** Reports progress from 0 to 1. */
   progress(value: number): void;
-  /** Processor cores this job may keep busy. */
+  /** Processor cores this job may keep busy with work that needs a lot of memory for each. */
   threads: number;
+  /** The same for work that needs little, of which phones can do more too. */
+  lanes: number;
+  /** Bytes all jobs together may use. */
+  memory: number;
   /**
    * Waits until the job may use this many bytes, or throws `tooLarge`. Call it
    * once, before the first big allocation. Jobs of one `kind` reuse memory.
@@ -34,10 +38,12 @@ export function serve<H extends Handlers>(handlers: H): H {
   let answer: ((granted: boolean) => void) | undefined;
   self.onmessage = async ({ data }: MessageEvent) => {
     if ('granted' in data) return answer?.(data.granted);
-    const { method, args, threads } = data as { method: string; args: unknown[]; threads: number };
+    const { method, args, threads, lanes, memory } = data as { method: string; args: unknown[] } & Pick<Context, 'threads' | 'lanes' | 'memory'>;
     let last = 0;
     const context: Context = {
       threads,
+      lanes,
+      memory,
       progress(value) {
         const now = performance.now();
         if (now - last < 50) return;
@@ -67,6 +73,8 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** Calls sharing a key prefer the same worker, which may have cached work. */
   key?: string;
+  /** Set when the call only ever uses one core, so the others get all the rest. */
+  single?: boolean;
 }
 
 interface Slot extends Holder {
@@ -84,6 +92,8 @@ interface Waiting {
 export class Pool<H extends Handlers> {
   #idle: Slot[] = [];
   #size = 0;
+  /** Calls that share the cores. */
+  #sharing = 0;
   #queue: Waiting[] = [];
 
   constructor(
@@ -94,12 +104,13 @@ export class Pool<H extends Handlers> {
   async call<M extends keyof H & string>(
     method: M,
     args: Method<H[M]>['args'],
-    { onProgress, signal, key }: CallOptions = {},
+    { onProgress, signal, key, single }: CallOptions = {},
   ): Promise<Method<H[M]>['result']> {
     const slot = await this.#acquire(key, signal);
     slot.key = key;
     let broken = false;
     const finished = trackWork();
+    if (!single) this.#sharing++;
     try {
       return await new Promise((resolve, reject) => {
         const abort = () => {
@@ -137,12 +148,13 @@ export class Pool<H extends Handlers> {
         const start = () => {
           slot.worker.onmessage = receive;
           slot.worker.onerror = fail;
-          slot.worker.postMessage({ method, args, threads: this.#threads() });
+          slot.worker.postMessage({ method, args, ...this.#share() });
         };
         start();
       });
     } finally {
       finished();
+      if (!single) this.#sharing--;
       if (broken) {
         slot.worker.terminate();
         this.#size--;
@@ -154,10 +166,11 @@ export class Pool<H extends Handlers> {
     }
   }
 
-  /** Cores are shared evenly, so a lone file gets all of them. Phones lack the memory for that. */
-  #threads(): number {
-    if (mobile) return 1;
-    return Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / (this.#size - this.#idle.length)));
+  /** Cores are shared evenly, so a lone file gets all of them. Phones lack the memory for that, and half of their cores are slow. */
+  #share(): Pick<Context, 'threads' | 'lanes' | 'memory'> {
+    const cores = navigator.hardwareConcurrency || 4;
+    const lanes = Math.max(1, Math.floor((mobile ? Math.min(4, cores / 2) : cores) / Math.max(1, this.#sharing)));
+    return { threads: mobile ? 1 : lanes, lanes, memory: budget.total };
   }
 
   #acquire(key?: string, signal?: AbortSignal): Promise<Slot> {

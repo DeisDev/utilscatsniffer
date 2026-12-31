@@ -33,7 +33,7 @@
     (async () => {
       const ready = await readable(job.file, { signal });
       details = ready.details;
-      analysis = await audioPool.call('analyze', [ready.file, ready.file.name, 2000], { signal });
+      analysis = await audioPool.call('analyze', [ready.file, ready.file.name, 2000], { signal, single: true });
     })().catch((reason) => {
       if (!signal.aborted) error = explain(reason);
     });

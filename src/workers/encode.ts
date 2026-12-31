@@ -3,8 +3,8 @@ import { bytesOf, loadFor, loadRust, type Pixels } from './decode';
 
 export type Settings = Pick<ImageOptions, 'quality' | 'lossless' | 'effort' | 'colors' | 'dither' | 'background'>;
 
-/** Encodes pixels that are already at their final size. */
-export async function encodeStill(image: Pixels, format: string, options: Settings, threads = 1): Promise<Uint8Array> {
+/** Encodes pixels that are already at their final size. Phones have more `lanes` than `threads`, as `Context` explains. */
+export async function encodeStill(image: Pixels, format: string, options: Settings, threads = 1, lanes = threads): Promise<Uint8Array> {
   const { quality, lossless, effort } = options;
   const pick = <T>(fast: T, balanced: T, small: T) => ({ fast, balanced, small })[effort];
   switch (format) {
@@ -42,16 +42,16 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
       return encodeJxl(image, options, threads);
     }
     case 'png': {
-      if (lossless) return optimizePng(image, effort, threads);
+      if (lossless) return optimizePng(image, effort, threads, lanes);
       const rust = await loadRust();
       const { width, height } = image;
       const speed = pick(8, 5, 3);
-      if (threads > 1 && width * height > 2e6) {
-        const reduced = await reduceColors(image, options, speed, threads);
-        return effort === 'small' ? optimizePng(reduced, effort, threads) : repack(reduced, pick(6, 10, 10), threads);
+      if (lanes > 1 && width * height > 2e6) {
+        const reduced = await reduceColors(image, options, speed, lanes);
+        return effort === 'small' ? optimizePng(reduced, effort, threads, lanes) : repack(reduced, pick(6, 10, 10), lanes);
       }
       const reduced = rust.quantize_png(bytesOf(image), width, height, options.colors, options.dither, speed);
-      return optimizePng(reduced, effort, threads);
+      return optimizePng(reduced, effort, threads, lanes);
     }
     case 'gif': {
       const rust = await loadRust();
@@ -75,35 +75,35 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
 }
 
 /** Finds the colors once and then draws strips of the picture side by side. */
-async function reduceColors(image: Pixels, { colors, dither }: Settings, speed: number, threads: number): Promise<Uint8Array> {
+async function reduceColors(image: Pixels, { colors, dither }: Settings, speed: number, lanes: number): Promise<Uint8Array> {
   const [rust, { runAll }] = await Promise.all([loadRust(), import('./crew')]);
   const { width, height } = image;
   const data = bytesOf(image);
   const palette = rust.png_palette(data, width, height, colors, speed);
-  const lanes = Math.min(8, threads);
-  const rows = Math.ceil(height / lanes);
+  // Each pixel takes a lot more memory while it is drawn, so strips are never big.
+  const rows = Math.ceil(Math.min(height / Math.min(8, lanes), 1e6 / width));
   const strips = await runAll('remapStrip', Math.ceil(height / rows), (i) => {
     const lead = Math.min(8, i * rows);
     const from = i * rows - lead;
     const to = Math.min(height, (i + 1) * rows);
-    return [data.slice(from * width * 4, to * width * 4), width, to - from, lead, palette, dither];
-  }, { lanes });
+    return [data.slice(from * width * 4, to * width * 4), width, to - from, lead, palette.slice(), dither];
+  }, { lanes, give: true });
   const indices = new Uint8Array(width * height);
   strips.forEach((strip, i) => indices.set(strip, i * rows * width));
   return rust.png_join(indices, width, height, palette);
 }
 
-async function repack(png: Uint8Array, level: number, threads: number): Promise<Uint8Array> {
+async function repack(png: Uint8Array, level: number, lanes: number): Promise<Uint8Array> {
   const [{ repackPng }, { runAll }] = await Promise.all([import('./strips'), import('./crew')]);
-  return repackPng(png, level, (count, argsFor) => runAll('compressStrip', count, argsFor, { lanes: Math.min(8, threads) }));
+  return repackPng(png, level, (count, argsFor) => runAll('compressStrip', count, argsFor, { lanes: Math.min(8, lanes), give: true }));
 }
 
-export async function optimizePng(source: Uint8Array | Pixels, effort: ImageOptions['effort'], threads = 1): Promise<Uint8Array> {
+export async function optimizePng(source: Uint8Array | Pixels, effort: ImageOptions['effort'], threads = 1, lanes = threads): Promise<Uint8Array> {
   const { default: optimise } = await import('./oxipng');
   // Higher levels take several times longer on big pictures and save only a few percent.
   const big = (source instanceof Uint8Array ? source.length * 2 : source.width * source.height) > 2e6;
   // The last step of a higher level runs on one core, so it is done here on all of them.
-  if (big && threads > 1 && effort === 'balanced') return repack(await optimise(source, 0, threads), 10, threads);
+  if (big && lanes > 1 && effort === 'balanced') return repack(await optimise(source, 0, threads), 10, lanes);
   return optimise(source, { fast: big ? 0 : 1, balanced: big ? 1 : 2, small: big ? 3 : 4 }[effort], threads);
 }
 

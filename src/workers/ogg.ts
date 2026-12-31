@@ -2,9 +2,13 @@ import { createEncoder } from 'wasm-media-encoders';
 import url from 'wasm-media-encoders/wasm/ogg?url';
 import { encodeAll } from './mp3';
 
+let encoder: ReturnType<typeof createEncoder<'audio/ogg'>> | undefined;
+/** One encoder does all pieces, because each has memory of its own. */
+const load = () => (encoder ??= createEncoder('audio/ogg', url));
+
 /** Encodes a piece of Ogg Vorbis at a quality level. */
 export async function encodeOgg(samples: Float32Array[], sampleRate: number, vbrQuality: number): Promise<Uint8Array<ArrayBuffer>> {
-  const encoder = await createEncoder('audio/ogg', url);
+  const encoder = await load();
   encoder.configure({ sampleRate, channels: samples.length as 1 | 2, vbrQuality });
   return encodeAll(encoder, samples);
 }
@@ -84,6 +88,13 @@ const crcs = Uint32Array.from({ length: 256 }, (_, i) => {
   for (let bit = 0; bit < 8; bit++) crc = crc & 0x80000000 ? (crc << 1) ^ 0x04c11db7 : crc << 1;
   return crc;
 });
+
+/** The checksum field itself has to be zero. */
+export function pageChecksum(page: Uint8Array): number {
+  let crc = 0;
+  for (const byte of page) crc = (crc << 8) ^ crcs[(crc >>> 24) ^ byte]!;
+  return crc;
+}
 
 /**
  * Joins pieces that overlap. Vorbis switches between short and long blocks to suit the
@@ -173,9 +184,7 @@ export class OggJoin {
       bytes.set(packet, at);
       at += packet.length;
     }
-    let crc = 0;
-    for (const byte of bytes) crc = (crc << 8) ^ crcs[(crc >>> 24) ^ byte]!;
-    view.setUint32(22, crc, true);
+    view.setUint32(22, pageChecksum(bytes), true);
     this.write(bytes);
     this.page = [];
     this.lengths = [];

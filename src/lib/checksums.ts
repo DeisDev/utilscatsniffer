@@ -27,11 +27,12 @@ const pool = new Pool<HashWorker>(
   typeof navigator === 'undefined' ? 1 : cores(),
 );
 
-/** Calculates checksums. Big files are read once per algorithm, so each gets its own core. */
+/** Calculates checksums. Big files are read once per algorithm, so each gets its own core. Phones only use two. */
 export async function hashFile(file: File, names: string[], { signal, onProgress }: CallOptions): Promise<Record<string, string>> {
   const native = names.filter((name) => /^sha(1|256|384|512)$/.test(name));
   const others = names.filter((name) => !native.includes(name));
-  const groups = file.size > 16e6 && !mobile ? [native, ...others.map((name) => [name])].filter((group) => group.length) : [names];
+  const spread = mobile ? [0, 1].map((half) => names.filter((_, i) => i % 2 === half)) : [native, ...others.map((name) => [name])];
+  const groups = file.size > 16e6 ? spread.filter((group) => group.length) : [names];
   const progress = groups.map(() => 0);
   const results = await Promise.all(
     groups.map((group, i) =>

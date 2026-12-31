@@ -93,7 +93,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
 
   const apart = inHelpers(format, context.threads);
   const encodeOne = async (image: Pixels, settings: ImageOptions): Promise<Uint8Array> => {
-    if (!apart) return encodeStill(image, format, settings, context.threads);
+    if (!apart) return encodeStill(image, format, settings, context.threads, context.lanes);
     const [bytes] = await runAll('encode', 1, () => [image, format, settings], { lanes: 1, apart: true });
     return bytes!;
   };
@@ -121,7 +121,12 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
       const from = await at(scale);
       if (sampled?.from !== from) sampled = { from, ...sample(from) };
       const { image, share } = sampled;
-      const results = await runAll('encode', qualities.length, (i) => [image, format, settings(qualities[i]!)], { lanes: Math.min(6, context.threads), keep: true });
+      const results = await runAll('encode', qualities.length, (i) => [image, format, settings(qualities[i]!)], {
+        // Together the samples take no more memory than the whole picture.
+        lanes: context.threads > 1 ? Math.min(6, context.threads) : Math.max(1, Math.min(context.lanes, Math.floor(1 / share))),
+        keep: true,
+      });
+      if (context.threads === 1) dismiss();
       return results.map((value) => value.length / share);
     };
     const big = width * height > 2e6;
@@ -129,9 +134,9 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     let lossless: Uint8Array | undefined;
     if (format === 'png') {
       const { image, share } = big ? sample(whole) : { image: whole, share: 1 };
-      const trial = await encodeStill(image, format, { ...options, lossless: true }, context.threads);
+      const trial = await encodeStill(image, format, { ...options, lossless: true }, context.threads, context.lanes);
       if (!big) lossless = trial;
-      else if (trial.length / share < targetBytes * 1.2) lossless = await encodeStill(whole, format, { ...options, lossless: true }, context.threads);
+      else if (trial.length / share < targetBytes * 1.2) lossless = await encodeStill(whole, format, { ...options, lossless: true }, context.threads, context.lanes);
     }
     if (lossless && lossless.length <= targetBytes) {
       made = lossless;
@@ -143,7 +148,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     }
   } else if (format === 'png' && sourceFormat === 'png' && options.lossless && turned === source && width === source.width && height === source.height && frames === 1) {
     // Optimizing the file itself keeps 16-bit color and profiles.
-    made = await optimizePng(new Uint8Array(await blob.arrayBuffer()), options.effort, context.threads);
+    made = await optimizePng(new Uint8Array(await blob.arrayBuffer()), options.effort, context.threads, context.lanes);
   } else {
     made = await encodeOne(await at(1), options);
   }
@@ -181,7 +186,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
       result.resultPreview = await preview(format === 'jxl' ? await decodeStill(result.blob, 'a.jxl') : await at(1));
     }
   }
-  if (apart) dismiss();
+  if (context.threads === 1) dismiss();
   return result;
 }
 

@@ -154,25 +154,38 @@ test('converts OGG to 24-bit WAV', async ({ page }) => {
   expect(bytes.readUInt16LE(format + 22)).toBe(24);
 });
 
+/** A WAV file with a tone. */
+function wave(seconds: number, title = ''): Buffer {
+  const samples = 44100 * seconds;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF');
+  wav.writeUInt32LE(36 + samples * 2, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(44100, 24);
+  wav.writeUInt32LE(88200, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(12000 * Math.sin(i / 20)), 44 + i * 2);
+  if (!title) return wav;
+  const tag = Buffer.alloc(20 + title.length + (title.length % 2));
+  tag.write('LIST');
+  tag.writeUInt32LE(tag.length - 8, 4);
+  tag.write('INFOINAM', 8);
+  tag.writeUInt32LE(title.length, 16);
+  tag.write(title, 20);
+  wav.writeUInt32LE(wav.length - 8 + tag.length, 4);
+  return Buffer.concat([wav, tag]);
+}
+
 for (const format of ['mp3', 'ogg'])
   test(`writes a long ${format} file in pieces that fit together`, async ({ page }) => {
-    const samples = 44100 * 40;
-    const wav = Buffer.alloc(44 + samples * 2);
-    wav.write('RIFF');
-    wav.writeUInt32LE(36 + samples * 2, 4);
-    wav.write('WAVEfmt ', 8);
-    wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20);
-    wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(44100, 24);
-    wav.writeUInt32LE(88200, 28);
-    wav.writeUInt16LE(2, 32);
-    wav.writeUInt16LE(16, 34);
-    wav.write('data', 36);
-    wav.writeUInt32LE(samples * 2, 40);
-    for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(12000 * Math.sin(i / 20)), 44 + i * 2);
     await open(page, 'audio');
-    await choose(page, { name: 'long.wav', mimeType: 'audio/wav', buffer: wav });
+    await choose(page, { name: 'long.wav', mimeType: 'audio/wav', buffer: wave(40) });
     await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption(format);
     await page.getByRole('button', { name: 'Convert', exact: true }).click();
     const { bytes } = await download(page, `Save long.${format}`);
@@ -183,9 +196,26 @@ for (const format of ['mp3', 'ogg'])
       for (let i = 4410; i < sound.length - 4410; i++) worst = Math.max(worst, Math.abs(sound[i]! - (12000 / 32768) * Math.sin(i / 20)));
       return { length: sound.length, worst };
     }, bytes.toString('base64'));
-    expect(length).toBe(samples);
+    expect(length).toBe(44100 * 40);
     expect(worst).toBeLessThan(0.02);
   });
+
+test('keeps the title of a song', async ({ page }) => {
+  await open(page, 'audio');
+  await choose(page, { name: 'song.wav', mimeType: 'audio/wav', buffer: wave(3, 'Song of the cat') });
+  for (const format of ['mp3', 'flac', 'opus', 'm4a', 'wav']) {
+    await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption(format);
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
+    const { bytes } = await download(page, `Save song.${format}`);
+    const text = bytes.toString('latin1').replaceAll('\0', '');
+    expect(text, format).toContain('Song of the cat');
+    const length = await page.evaluate(async (base64) => {
+      const file = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      return (await new OfflineAudioContext(1, 1, 44100).decodeAudioData(file.buffer)).duration;
+    }, bytes.toString('base64'));
+    expect(length, format).toBeCloseTo(3, 0);
+  }
+});
 
 test('converts video with threads', async ({ page }) => {
   await open(page, 'video', fixture('clip.mp4'));

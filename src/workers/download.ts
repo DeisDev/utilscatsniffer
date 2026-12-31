@@ -41,7 +41,7 @@ export function streamParts(names: string[], urlOf: (name: string) => string, si
       packed[next] = undefined;
       return [bytes, sizes[names[next++]!]!.size];
     },
-    { lanes: Math.min(names.length, lanes), apart: true, discard: true, onDone: (_, bytes, index) => parts[index]!.resolve(bytes) },
+    { lanes: Math.min(names.length, lanes), apart: true, give: true, discard: true, onDone: (_, bytes, index) => parts[index]!.resolve(bytes) },
   )
     .catch((error) => parts.forEach(({ reject }) => reject(error)))
     .finally(dismiss);

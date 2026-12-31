@@ -60,12 +60,12 @@ async function reserveDictionary(context: Context, level: number, total: number,
 async function pack(context: Context, files: Blob[], method: Method, level: number, mayStore = false) {
   const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
   // LZMA matches never reach back over the start of a block, so bigger ones compress better.
-  const share = Math.ceil(total / context.threads);
+  const share = Math.ceil(total / context.lanes);
   const sizeFor = (dictionary: number) => (method === 'deflate' ? 2 << 20 : Math.min(64 << 20, Math.max(4 << 20, dictionary, Math.min(dictionary * 2, share))));
   // LZMA needs eleven times its dictionary.
   const each = (dictionary: number) => sizeFor(dictionary) * 2 + dictionary * 11;
-  const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.25e9;
-  const lanesFor = (dictionary: number) => Math.max(1, Math.min(context.threads, 12, Math.floor(room / each(dictionary)), Math.ceil(total / (1 << 20))));
+  const room = context.memory * 0.5;
+  const lanesFor = (dictionary: number) => Math.max(1, Math.min(context.lanes, 12, Math.floor(room / each(dictionary)), Math.ceil(total / (1 << 20))));
   const cost = (dictionary: number) => 100e6 + each(dictionary) * lanesFor(dictionary);
   let dictionary = 0;
   if (method === 'deflate') await context.reserve(cost(0), method);
@@ -179,8 +179,8 @@ const handlers = serve({
       let done = 0;
       archive.extract(path, (name: string, bytes?: Uint8Array) => {
         if (bytes) {
-          parts.push(bytes);
           context.progress((done += bytes.length) / total);
+          parts.push(bytes);
         } else {
           files.push({ path: name, blob: parts.finish() });
           parts = new Parts();

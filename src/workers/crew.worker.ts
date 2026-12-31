@@ -1,4 +1,5 @@
 /** Takes tasks off another worker. */
+import { buffersOf, free } from './free';
 import { tasks } from './tasks';
 
 /** Arguments that were marked as kept, so they are only sent once. */
@@ -12,9 +13,9 @@ self.onmessage = async ({ data }: MessageEvent<{ task: keyof typeof tasks; args:
   }
   try {
     const result = await (tasks[task] as (...args: unknown[]) => Promise<unknown>)(...args);
-    // A result with a buffer of its own is handed over instead of copied.
-    const own = result instanceof Uint8Array && result.buffer instanceof ArrayBuffer && result.length === result.buffer.byteLength;
-    self.postMessage({ result }, { transfer: own ? [result.buffer as ArrayBuffer] : [] });
+    // Buffers in the result are handed over instead of copied.
+    self.postMessage({ result }, { transfer: buffersOf(ArrayBuffer.isView(result) ? [result] : Object.values(result as object)) });
+    if (!keep) free(...args);
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }

@@ -271,9 +271,10 @@ const handlers = serve({
     const doc = await open(file, password);
     const pictures = findPictures(doc);
     const each = Math.max(1, ...pictures.map(({ pixels }) => pixels)) * 35;
-    const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.35e9;
-    const lanes = Math.max(1, Math.min(context.threads, Math.floor(room / each)));
-    await context.reserve(100e6 + file.size * 4 + each * lanes, 'compress');
+    const rest = 100e6 + file.size * 4;
+    const room = Math.min(context.memory * 0.7, context.memory - rest);
+    const lanes = Math.max(1, Math.min(context.lanes, Math.floor(room / each)));
+    await context.reserve(rest + each * lanes, 'compress');
     const longest = Math.max(...doc.getPages().map((p) => Math.max(p.getWidth(), p.getHeight())));
     let round = 0;
 
