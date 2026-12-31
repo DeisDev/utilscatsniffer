@@ -68,6 +68,25 @@ test('converts a photo-sized picture to JPEG XL', async ({ page }) => {
   await expect(page.locator('img.after')).toBeVisible();
 });
 
+test('compresses a photo-sized PNG without changing it', async ({ page }) => {
+  await open(page, 'images');
+  await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('png');
+  await page.getByLabel('Lossless').check();
+  const photo = await picture(page, 3000, 2000);
+  await choose(page, photo);
+  const { bytes } = await download(page, 'Save large.png');
+  const same = await page.evaluate(async (files) => {
+    const [before, after] = await Promise.all(files.map(async (base64) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:;base64,${base64}`)).blob());
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+      context.drawImage(bitmap, 0, 0);
+      return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    }));
+    return before!.length === after!.length && before!.every((value, i) => value === after![i]);
+  }, [photo.buffer, bytes].map((file) => file.toString('base64')));
+  expect(same).toBe(true);
+});
+
 test.describe('on a phone', () => {
   test.use({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
 

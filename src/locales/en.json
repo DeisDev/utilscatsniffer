@@ -618,6 +618,7 @@
       "jpegXl": "JPEG XL pictures",
       "heic": "Opening HEIC photos",
       "palettes": "Colors in GIFs and small PNGs",
+      "pngPixels": "Compressing ZIP files and big PNGs",
       "otherImages": "Other picture formats",
       "resize": "Resizing",
       "mp3": "Writing MP3 and OGG",

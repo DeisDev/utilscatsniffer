@@ -4,6 +4,7 @@ import { loadArchive, type Packed } from './archive-wasm';
 import { gzipFile, sevenZipFile, tarFile, zipFile, type Entry } from './containers';
 import { runWhile } from './crew';
 import { Parts } from './parts';
+import { window } from './strips';
 
 export interface ArchiveOptions {
   format: 'zip' | '7z' | 'tar.gz' | 'tar.xz' | 'tar';
@@ -41,7 +42,7 @@ const dictionaries: Record<number, number> = { 1: 1 << 20, 6: 8 << 20, 9: 64 << 
 async function pack(context: Context, files: Blob[], method: Method, level: number, mayStore = false) {
   const dictionary = method === 'deflate' ? 0 : (dictionaries[level] ?? 64 << 20);
   const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
-  // Matches never reach back over the start of a block, so bigger ones compress better.
+  // LZMA matches never reach back over the start of a block, so bigger ones compress better.
   const share = Math.ceil(total / context.threads);
   const size = method === 'deflate' ? 2 << 20 : Math.min(64 << 20, Math.max(4 << 20, dictionary, Math.min(dictionary * 2, share)));
   // LZMA needs eleven times its dictionary.
@@ -65,10 +66,11 @@ async function pack(context: Context, files: Blob[], method: Method, level: numb
       }
       if (file >= files.length) return undefined;
       const source = files[file]!;
-      const block = source.slice(from, from + size);
-      from += block.size;
-      blocks.push({ file, size: block.size });
-      return [block, method, dense.has(file) ? 0 : level, from >= source.size];
+      const history = method === 'deflate' ? Math.min(from, window) : 0;
+      const block = source.slice(from - history, from + size);
+      from += block.size - history;
+      blocks.push({ file, size: block.size - history });
+      return [block, method, dense.has(file) ? 0 : level, from >= source.size, history];
     },
     {
       lanes,

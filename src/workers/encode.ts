@@ -72,6 +72,11 @@ export async function optimizePng(source: Uint8Array | Pixels, effort: ImageOpti
   const { default: optimise } = await import('./oxipng');
   // Higher levels take several times longer on big pictures and save only a few percent.
   const big = (source instanceof Uint8Array ? source.length * 2 : source.width * source.height) > 2e6;
+  if (big && threads > 1 && effort === 'balanced') {
+    // The last step of a higher level runs on one core, so it is done here on all of them.
+    const [{ repackPng }, { runAll }] = await Promise.all([import('./strips'), import('./crew')]);
+    return repackPng(await optimise(source, 0, threads), 10, (count, argsFor) => runAll('compressStrip', count, argsFor, { lanes: Math.min(8, threads) }));
+  }
   return optimise(source, { fast: big ? 0 : 1, balanced: big ? 1 : 2, small: big ? 3 : 4 }[effort], threads);
 }
 

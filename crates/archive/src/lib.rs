@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
-use flate2::{Compress, Compression, FlushCompress, Status};
 use js_sys::{Function, Uint8Array};
 use lzma_rust2::{Lzma2Options as BlockOptions, Lzma2Writer, XzOptions, XzWriter};
 use rars::{ArchiveReadOptions, ErrorKind, ExtractionDecision, filename::LegacyNameEncoding};
@@ -193,24 +192,6 @@ impl ArchiveWriter {
             }
         };
         sink.flush().map_err(err)
-    }
-}
-
-/// Compresses one block of a longer Deflate stream. Blocks made apart can be
-/// joined, because each ends on a whole byte. Only the last one ends the stream.
-#[wasm_bindgen]
-pub fn deflate_block(data: &[u8], level: u32, last: bool) -> Result<Vec<u8>, JsError> {
-    let mut encoder = Compress::new(Compression::new(level), false);
-    let mut out = Vec::with_capacity(data.len() / 2 + 64);
-    let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
-    loop {
-        out.reserve(data.len() / 8 + 64);
-        let input = &data[encoder.total_in() as usize..];
-        let status = encoder.compress_vec(input, &mut out, flush).map_err(err)?;
-        let done = encoder.total_in() as usize == data.len() && out.len() < out.capacity();
-        if status == Status::StreamEnd || !last && done {
-            return Ok(out);
-        }
     }
 }
 

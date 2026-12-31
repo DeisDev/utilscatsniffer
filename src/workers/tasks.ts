@@ -3,6 +3,7 @@ import type { packBlock } from './archive-wasm';
 import { loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
 import type { shrinkPicture } from './picture';
+import type { compressStrip } from './strips';
 
 export const tasks = {
   packBlock: async (...args: Parameters<typeof packBlock>) => (await import('./archive-wasm')).packBlock(...args),
@@ -23,6 +24,8 @@ export const tasks = {
     const { smallest, largest } = chunk;
     return { smallest, largest, blob: new Blob([chunk.into_bytes() as Uint8Array<ArrayBuffer>]) };
   },
+
+  compressStrip: async (...args: Parameters<typeof compressStrip>) => (await import('./strips')).compressStrip(...args),
 
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
 
