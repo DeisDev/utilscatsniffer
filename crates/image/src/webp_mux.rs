@@ -19,8 +19,9 @@ impl WebpMuxer {
         WebpMuxer { width, height, loops, alpha: false, frames: Vec::new() }
     }
 
-    /// Adds a frame covering the whole canvas.
-    pub fn add(&mut self, webp: &[u8], delay: u32) -> Result<(), JsError> {
+    /// Adds a picture that replaces a part of the canvas. `x` and `y` must be even.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(&mut self, webp: &[u8], delay: u32, x: u32, y: u32, width: u32, height: u32) -> Result<(), JsError> {
         let mut payload = Vec::new();
         let mut at = 12;
         while let Some(header) = webp.get(at..at + 8) {
@@ -49,9 +50,10 @@ impl WebpMuxer {
             payload.push(0);
         }
         let mut frame = Vec::with_capacity(payload.len() + 16);
-        frame.extend([0; 6]);
-        frame.extend(u24(self.width - 1));
-        frame.extend(u24(self.height - 1));
+        frame.extend(u24(x / 2));
+        frame.extend(u24(y / 2));
+        frame.extend(u24(width - 1));
+        frame.extend(u24(height - 1));
         frame.extend(u24(delay));
         // Replace the canvas instead of blending, so transparent pixels clear old ones.
         frame.push(0b10);

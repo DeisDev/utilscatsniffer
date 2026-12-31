@@ -1,10 +1,10 @@
 import type { ImageOptions } from '../lib/image-options';
 import { bytesOf, loadRust, type Pixels } from './decode';
 
-type Settings = Pick<ImageOptions, 'quality' | 'lossless' | 'effort' | 'colors' | 'dither' | 'background'>;
+export type Settings = Pick<ImageOptions, 'quality' | 'lossless' | 'effort' | 'colors' | 'dither' | 'background'>;
 
 /** Encodes pixels that are already at their final size. */
-export async function encodeStill(image: Pixels, format: string, options: Settings): Promise<Uint8Array> {
+export async function encodeStill(image: Pixels, format: string, options: Settings, threads = 1): Promise<Uint8Array> {
   const { quality, lossless, effort } = options;
   const pick = <T>(fast: T, balanced: T, small: T) => ({ fast, balanced, small })[effort];
   switch (format) {
@@ -12,7 +12,7 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
       const { default: encode } = await import('@jsquash/webp/encode.js');
       const settings = lossless
         ? // Quality means effort for lossless WebP.
-          { lossless: 1, quality: pick(30, 75, 100), method: pick(2, 4, 6), exact: 0 }
+          { lossless: 1, quality: pick(20, 50, 100), method: pick(1, 4, 6), exact: 0 }
         : { quality, method: pick(2, 4, 6), use_sharp_yuv: pick(0, 0, 1), alpha_quality: Math.max(quality, 80) };
       return new Uint8Array(await encode(image, settings));
     }
@@ -31,29 +31,32 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
       const { default: encode } = await import('./avif');
       return encode(image, {
         quality: lossless ? 100 : quality,
-        speed: pick(10, 8, 5),
+        // 8 is hardly faster than 7 and makes files that are half as large again.
+        speed: pick(9, 7, 5),
         subsample: lossless || quality >= 90 ? 3 : 1,
         enableSharpYUV: effort === 'small',
-      });
+      }, threads);
     }
     case 'jxl': {
       const { encodeJxl } = await import('./jxl');
       return encodeJxl(image, { quality, lossless, effort: pick(3, 5, 7) });
     }
     case 'png': {
+      if (lossless) return optimizePng(image, effort, threads);
       const rust = await loadRust();
-      const { width, height } = image;
-      const png = lossless
-        ? rust.encode(bytesOf(image), width, height, 'png')
-        : rust.quantize_png(bytesOf(image), width, height, options.colors, options.dither);
-      return optimizePng(png, effort);
+      const reduced = rust.quantize_png(bytesOf(image), image.width, image.height, options.colors, options.dither, pick(8, 5, 3));
+      return optimizePng(reduced, effort, threads);
     }
     case 'gif': {
       const rust = await loadRust();
-      const builder = new rust.GifBuilder(image.width, image.height, 0);
+      const { width, height } = image;
+      const builder = new rust.GifBuilder(width, height, 0);
       try {
         builder.add(bytesOf(image), 100);
-        return builder.encode(options.colors, options.dither, 0, false, () => {});
+        const made = rust.gif_remap(builder.frame(0), width, height, builder.palette(options.colors), options.colors, options.dither);
+        builder.set_indices(0, made.palette, made.into_indices());
+        builder.plan(0);
+        return builder.finish([rust.gif_pack(builder.piece_pixels(0), builder.piece_palette(0), 0)]);
       } finally {
         builder.free();
       }
@@ -65,17 +68,20 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
   }
 }
 
-export async function optimizePng(png: Uint8Array, effort: ImageOptions['effort']): Promise<Uint8Array> {
+export async function optimizePng(source: Uint8Array | Pixels, effort: ImageOptions['effort'], threads = 1): Promise<Uint8Array> {
   const { default: optimise } = await import('./oxipng');
-  return optimise(png, { fast: 1, balanced: 2, small: 4 }[effort]);
+  // Higher levels take several times longer on big pictures and save only a few percent.
+  const big = (source instanceof Uint8Array ? source.length * 2 : source.width * source.height) > 2e6;
+  return optimise(source, { fast: big ? 0 : 1, balanced: big ? 1 : 2, small: big ? 3 : 4 }[effort], threads);
 }
 
 async function flattened(image: Pixels, background: string): Promise<Pixels> {
-  let opaque = true;
-  for (let i = 3; i < image.data.length && opaque; i += 4) opaque = image.data[i] === 255;
-  if (opaque) return image;
+  const { data } = image;
+  let at = 3;
+  while (at < data.length && data[at] === 255) at += 4;
+  if (at >= data.length) return image;
   const rust = await loadRust();
-  const copy = new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
+  const copy = new ImageData(new Uint8ClampedArray(data), image.width, image.height);
   const [r, g, b] = [1, 3, 5].map((at) => parseInt(background.slice(at, at + 2), 16));
   rust.flatten(bytesOf(copy), r!, g!, b!);
   return copy;

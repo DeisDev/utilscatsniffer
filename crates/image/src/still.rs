@@ -149,7 +149,7 @@ pub fn encode(data: Vec<u8>, width: u32, height: u32, format: &str) -> Result<Ve
 }
 
 /// Reduces the picture to a palette and writes an indexed PNG. The result still
-/// benefits from a lossless optimizer pass.
+/// benefits from a lossless optimizer pass. `speed` goes from 1 to 10.
 #[wasm_bindgen]
 pub fn quantize_png(
     data: &[u8],
@@ -157,10 +157,11 @@ pub fn quantize_png(
     height: u32,
     colors: u32,
     dither: f32,
+    speed: i32,
 ) -> Result<Vec<u8>, JsError> {
     let mut attributes = imagequant::new();
     attributes.set_max_colors(colors.clamp(2, 256)).map_err(err)?;
-    attributes.set_speed(4).map_err(err)?;
+    attributes.set_speed(speed).map_err(err)?;
     let mut picture = attributes
         .new_image_borrowed(data.as_rgba(), width as usize, height as usize, 0.0)
         .map_err(err)?;

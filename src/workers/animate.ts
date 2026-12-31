@@ -1,8 +1,8 @@
 import { imageMime, outputSize, type AnimationOptions, type ImageResult } from '../lib/image-options';
 import { CodedError, type Context } from '../lib/rpc';
-import { fitSize } from '../lib/target';
+import { fitSize, inTurn } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, pixels } from './decode';
-import { encodeStill } from './encode';
+import { runAll, runWhile } from './crew';
 import { measure, reserveAnimation } from './measure';
 
 /** A sequence of pictures of one size. Delays are in milliseconds. */
@@ -136,6 +136,36 @@ function gifSettings(quality: number, colors: number) {
   };
 }
 
+/** The part of a frame that differs from the one before, or nothing. Starts at even pixels, as WebP needs. */
+function changed(before: Uint8Array | undefined, now: Uint8Array, width: number, height: number) {
+  if (!before) return { x: 0, y: 0, w: width, h: height };
+  const [a, b] = [before, now].map((data) => new Uint32Array(data.buffer, data.byteOffset, width * height)) as [Uint32Array, Uint32Array];
+  let top = 0;
+  const same = (y: number) => {
+    for (let i = y * width; i < (y + 1) * width; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  while (top < height && same(top)) top++;
+  if (top === height) return undefined;
+  let bottom = height;
+  while (same(bottom - 1)) bottom--;
+  let [left, right] = [width, 0];
+  for (let y = top; y < bottom; y++) {
+    const row = y * width;
+    for (let x = 0; x < left; x++) if (a[row + x] !== b[row + x]) left = x;
+    for (let x = width - 1; x >= right; x--) if (a[row + x] !== b[row + x]) right = x + 1;
+  }
+  const [x, y] = [left & ~1, top & ~1];
+  return { x, y, w: right - x, h: bottom - y };
+}
+
+function crop(data: Uint8Array, width: number, { x, y, w, h }: { x: number; y: number; w: number; h: number }): Uint8Array {
+  if (w === width && !y && data.length === w * h * 4) return data;
+  const out = new Uint8Array(w * h * 4);
+  for (let row = 0; row < h; row++) out.set(data.subarray(((y + row) * width + x) * 4, ((y + row) * width + x + w) * 4), row * w * 4);
+  return out;
+}
+
 export async function animate(
   context: Context,
   frames: Frames,
@@ -145,48 +175,84 @@ export async function animate(
   const steps = timeline(frames.delays, options);
   const [width, height] = outputSize(frames.width, frames.height, options.resize);
   const rust = await loadRust();
-  let builder: { id: string; value: InstanceType<typeof rust.GifBuilder> } | undefined;
+  const lanes = Math.min(8, context.threads);
+  let builder: { id: string; colors?: string; value: InstanceType<typeof rust.GifBuilder> } | undefined;
   let round = 0;
   const report = (value: number) => context.progress(options.mode === 'size' ? 1 - 0.8 ** (round + value) : value);
 
-  const encode = async (quality: number, factor: number) => {
-    const [w, h] = [Math.max(1, Math.round(width * factor)), Math.max(1, Math.round(height * factor))];
-    let bytes: Uint8Array;
-    if (options.format === 'gif') {
-      const id = `${w}x${h}`;
-      if (builder?.id !== id) {
-        builder?.value.free();
-        builder = { id, value: new rust.GifBuilder(w, h, options.loops) };
-        // The encoder counts whole milliseconds, so carry the rest along.
-        let time = 0;
-        for (const { index, delay } of steps) {
-          const start = Math.round(time);
-          time += delay;
-          builder.value.add(await frames.frame(index, w, h), Math.round(time) - start);
-        }
-      }
-      const { lossy, colors } = gifSettings(quality, options.colors);
-      bytes = builder.value.encode(colors, options.dither, lossy, options.framePalettes, report);
-    } else {
-      const muxer = new rust.WebpMuxer(w, h, options.loops < 0 ? 1 : options.loops);
+  async function gif(w: number, h: number, quality: number): Promise<Uint8Array> {
+    const id = `${w}x${h}`;
+    if (builder?.id !== id) {
+      builder?.value.free();
+      builder = { id, value: new rust.GifBuilder(w, h, options.loops) };
+      // The encoder counts whole milliseconds, so carry the rest along.
       let time = 0;
-      for (const [i, { index, delay }] of steps.entries()) {
-        const image = pixels(await frames.frame(index, w, h), w, h);
+      for (const { index, delay } of steps) {
         const start = Math.round(time);
         time += delay;
-        const still = await encodeStill(image, 'webp', {
-          quality,
-          lossless: false,
-          effort: 'balanced',
-          colors: 256,
-          dither: 1,
-          background: '#ffffff',
-        });
-        muxer.add(still, Math.round(time) - start);
-        report((i + 1) / steps.length);
+        builder.value.add(await frames.frame(index, w, h), Math.round(time) - start);
       }
-      bytes = muxer.finish();
     }
+    const { value } = builder;
+    const { lossy, colors } = gifSettings(quality, options.colors);
+    // Size searches mostly change `lossy`, so the colors are kept.
+    if (builder.colors !== String(colors)) {
+      const palette = options.framePalettes ? new Uint8Array() : value.palette(colors);
+      const made = await runAll('remap', value.length, (i) => [value.frame(i), w, h, palette, colors, options.dither], {
+        lanes,
+        onDone: (done) => report((done / value.length) * 0.5),
+      });
+      made.forEach(({ palette, indices }, i) => value.set_indices(i, palette, indices));
+      builder.colors = String(colors);
+    }
+    const pieces = value.plan(lossy);
+    const packed = await runAll('pack', pieces, (i) => [value.piece_pixels(i), value.piece_palette(i), lossy], {
+      lanes,
+      onDone: (done) => report(0.5 + (done / pieces) * 0.5),
+    });
+    return value.finish(packed);
+  }
+
+  async function webp(w: number, h: number, quality: number): Promise<Uint8Array> {
+    const settings = { quality, lossless: false, effort: 'balanced', colors: 256, dither: 1, background: '#ffffff' } as const;
+    const pieces: { at: { x: number; y: number; w: number; h: number }; delay: number }[] = [];
+    let last: Uint8Array | undefined;
+    let next = 0;
+    let time = 0;
+    // Only what changed is stored. Frames without a change make the one before last longer.
+    const find = async (): Promise<Uint8Array | undefined> => {
+      while (next < steps.length) {
+        const { index, delay } = steps[next++]!;
+        const frame = await frames.frame(index, w, h);
+        const start = Math.round(time);
+        time += delay;
+        const at = changed(last, frame, w, h);
+        last = frame;
+        if (at) {
+          pieces.push({ at, delay: Math.round(time) - start });
+          return crop(frame, w, at);
+        }
+        pieces.at(-1)!.delay += Math.round(time) - start;
+      }
+      return undefined;
+    };
+    const stills = await runWhile('encode', async () => {
+      const data = await find();
+      if (!data) return undefined;
+      const { at } = pieces.at(-1)!;
+      return [pixels(data, at.w, at.h), 'webp', settings];
+    }, { lanes, onDone: () => report(next / steps.length) });
+    const muxer = new rust.WebpMuxer(w, h, options.loops < 0 ? 1 : options.loops);
+    stills.forEach((still, i) => {
+      const { at, delay } = pieces[i]!;
+      muxer.add(still, delay, at.x, at.y, at.w, at.h);
+    });
+    return muxer.finish();
+  }
+
+  const encode = async (quality: number, factor: number) => {
+    const [w, h] = [Math.max(1, Math.round(width * factor)), Math.max(1, Math.round(height * factor))];
+    const bytes = await (options.format === 'gif' ? gif(w, h, quality) : webp(w, h, quality));
     round++;
     return { size: bytes.length, value: { bytes, width: w, height: h } };
   };
@@ -196,7 +262,7 @@ export async function animate(
     let quality: number | undefined;
     let value;
     if (options.mode === 'size') {
-      const best = await fitSize(encode, options.target * 1e6, { low: 30, high: 95, mayShrink: options.mayShrink });
+      const best = await fitSize(inTurn(encode), options.target * 1e6, { low: 30, high: 95, mayShrink: options.mayShrink });
       ({ fits, value, quality } = best);
     } else {
       ({ value } = await encode(options.quality, 1));

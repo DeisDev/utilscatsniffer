@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { expectedFor, parseChecksums } from '../src/lib/checksums';
 import { Budget, type Holder } from '../src/lib/memory';
 import { parsePages } from '../src/lib/page-ranges';
+import { searchQuality } from '../src/lib/target';
 
 const md5 = 'd41d8cd98f00b204e9800998ecf8427e';
 const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
@@ -56,4 +57,25 @@ test('keeps jobs within the memory of a phone', async () => {
 
   // Computers do not close tabs, so big jobs only have to run alone there.
   expect(await new Budget(100, false).take(holder(), 500, 'a')).toBe('granted');
+});
+
+test('finds the best quality that fits a size', async () => {
+  const size = (quality: number) => Math.round(1000 * Math.exp(quality * (quality > 80 ? 0.05 : 0.03)));
+  for (const lanes of [1, 4]) {
+    for (const wanted of [40, 57, 81, 94, 95]) {
+      let rounds = 0;
+      const encode = async (qualities: number[]) => {
+        rounds++;
+        return qualities.map((quality) => ({ size: size(quality), value: quality }));
+      };
+      // Just under the next step, so only one quality is right.
+      const { fits } = await searchQuality(encode, size(wanted + 1) - 1, 40, 95, lanes);
+      expect(size(fits!.quality)).toBeGreaterThanOrEqual((size(wanted + 1) - 1) * 0.95);
+      expect(size(fits!.quality)).toBeLessThan(size(wanted + 1));
+      expect(rounds).toBeLessThan(9);
+    }
+    const { fits, smallest } = await searchQuality(async (q) => q.map((quality) => ({ size: size(quality), value: 0 })), 10, 40, 95, lanes);
+    expect(fits).toBeUndefined();
+    expect(smallest.quality).toBe(40);
+  }
 });

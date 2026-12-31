@@ -4,6 +4,8 @@ import { budget, mobile, trackWork, type Holder } from './memory';
 export interface Context {
   /** Reports progress from 0 to 1. */
   progress(value: number): void;
+  /** Processor cores this job may keep busy. */
+  threads: number;
   /**
    * Waits until the job may use this many bytes, or throws `tooLarge`. Call it
    * once, before the first big allocation. Jobs of one `kind` reuse memory.
@@ -32,9 +34,10 @@ export function serve<H extends Handlers>(handlers: H): H {
   let answer: ((granted: boolean) => void) | undefined;
   self.onmessage = async ({ data }: MessageEvent) => {
     if ('granted' in data) return answer?.(data.granted);
-    const { method, args } = data as { method: string; args: unknown[] };
+    const { method, args, threads } = data as { method: string; args: unknown[]; threads: number };
     let last = 0;
     const context: Context = {
+      threads,
       progress(value) {
         const now = performance.now();
         if (now - last < 50) return;
@@ -134,7 +137,7 @@ export class Pool<H extends Handlers> {
         const start = () => {
           slot.worker.onmessage = receive;
           slot.worker.onerror = fail;
-          slot.worker.postMessage({ method, args });
+          slot.worker.postMessage({ method, args, threads: this.#threads() });
         };
         start();
       });
@@ -149,6 +152,12 @@ export class Pool<H extends Handlers> {
         this.#release(slot);
       }
     }
+  }
+
+  /** Cores are shared evenly, so a lone file gets all of them. Phones lack the memory for that. */
+  #threads(): number {
+    if (mobile) return 1;
+    return Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / (this.#size - this.#idle.length)));
   }
 
   #acquire(key?: string, signal?: AbortSignal): Promise<Slot> {

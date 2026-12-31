@@ -1,5 +1,5 @@
 use imagequant::{Histogram, QuantizationResult};
-use rgb::{FromSlice, RGBA8};
+use rgb::{ComponentBytes, FromSlice, RGBA8};
 use wasm_bindgen::prelude::*;
 
 use crate::err;
@@ -8,14 +8,14 @@ const CLEAR: RGBA8 = RGBA8 { r: 0, g: 0, b: 0, a: 0 };
 /// Frames sampled for a shared palette. More adds time but hardly any quality.
 const PALETTE_SAMPLES: usize = 24;
 
-struct Quantized {
-    key: (u32, u32, bool),
-    palettes: Vec<Vec<RGBA8>>,
-    frames: Vec<Vec<u8>>,
-}
-
-/// Collects full frames and writes a GIF. Quantized frames are kept, so trying
-/// several `lossy` levels while looking for a file size is cheap.
+/// Collects full frames and writes a GIF. The slow steps, `gif_remap` and
+/// `gif_pack`, stand on their own so that other workers can take frames off this
+/// one. Their results are handed back in between:
+///
+/// 1. `palette`, unless every frame gets its own, and `gif_remap` for each frame
+/// 2. `set_indices` for each frame
+/// 3. `plan`, which is repeated for every `lossy` level, and `gif_pack` for each piece
+/// 4. `finish`
 #[wasm_bindgen]
 pub struct GifBuilder {
     width: usize,
@@ -23,7 +23,21 @@ pub struct GifBuilder {
     loops: i32,
     frames: Vec<Vec<RGBA8>>,
     delays: Vec<u32>,
-    quantized: Option<Quantized>,
+    palettes: Vec<Vec<RGBA8>>,
+    /// Which palette each frame uses.
+    chosen: Vec<usize>,
+    indices: Vec<Vec<u8>>,
+    pieces: Vec<Piece>,
+    redraw: bool,
+}
+
+/// The changed part of a frame.
+struct Piece {
+    palette: usize,
+    bounds: (usize, usize, usize, usize),
+    pixels: Vec<u8>,
+    /// Milliseconds from the start until the next piece.
+    until: u32,
 }
 
 #[wasm_bindgen]
@@ -40,7 +54,11 @@ impl GifBuilder {
             loops,
             frames: Vec::new(),
             delays: Vec::new(),
-            quantized: None,
+            palettes: Vec::new(),
+            chosen: Vec::new(),
+            indices: Vec::new(),
+            pieces: Vec::new(),
+            redraw: false,
         })
     }
 
@@ -55,178 +73,251 @@ impl GifBuilder {
             .iter()
             .map(|p| if p.a < 128 { CLEAR } else { RGBA8 { a: 255, ..*p } })
             .collect();
-        self.quantized = None;
         if self.frames.last() == Some(&frame) {
             *self.delays.last_mut().unwrap() += delay;
         } else {
+            // Pixels can only be left alone between frames, never made clear again, so
+            // animations that uncover their background redraw every frame from nothing.
+            self.redraw |= self.frames.last().is_some_and(|last| {
+                last.iter().zip(&frame).any(|(old, new)| old.a > 0 && new.a == 0)
+            });
             self.frames.push(frame);
             self.delays.push(delay);
         }
         Ok(())
     }
 
+    /// Number of different frames.
+    #[wasm_bindgen(getter)]
+    pub fn length(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// RGBA pixels of a frame, for `gif_remap`.
+    pub fn frame(&self, index: usize) -> Vec<u8> {
+        self.frames[index].as_bytes().to_vec()
+    }
+
+    /// Picks up to `colors` colors that suit all frames.
+    pub fn palette(&self, colors: u32) -> Result<Vec<u8>, JsError> {
+        let attributes = attributes(colors, 4).map_err(err)?;
+        let mut histogram = Histogram::new(&attributes);
+        let step = self.frames.len().div_ceil(PALETTE_SAMPLES).max(1);
+        for frame in self.frames.iter().step_by(step) {
+            let mut image = attributes
+                .new_image_borrowed(frame, self.width, self.height, 0.0)
+                .map_err(err)?;
+            histogram.add_image(&attributes, &mut image).map_err(err)?;
+        }
+        let mut result = histogram.quantize(&attributes).map_err(err)?;
+        Ok(result.palette().as_bytes().to_vec())
+    }
+
+    /// Takes the colors of a frame. Call it for every frame in order, starting over at 0.
+    pub fn set_indices(&mut self, index: usize, palette: &[u8], indices: Vec<u8>) {
+        if index == 0 {
+            self.palettes.clear();
+            self.chosen.clear();
+            self.indices.clear();
+        }
+        let palette = palette.as_rgba();
+        if self.palettes.last().is_none_or(|last| last != palette) {
+            self.palettes.push(palette.to_vec());
+        }
+        self.chosen.push(self.palettes.len() - 1);
+        self.indices.push(indices);
+    }
+
+    /// Finds what changes from frame to frame and returns the number of pieces.
     /// `lossy` 0 is exact; higher values up to 200 trade noise for size.
-    /// `per_frame` gives every frame its own palette. `progress` receives 0 to 1.
-    pub fn encode(
-        &mut self,
-        colors: u32,
-        dither: f32,
-        lossy: u32,
-        per_frame: bool,
-        progress: &js_sys::Function,
-    ) -> Result<Vec<u8>, JsError> {
-        self.build(colors, dither, lossy, per_frame, &|done| {
-            let _ = progress.call1(&JsValue::NULL, &done.into());
-        })
-        .map_err(err)
+    pub fn plan(&mut self, lossy: u32) -> usize {
+        let tolerance = (lossy * 3) as i32;
+        let mut shown = vec![CLEAR; self.width * self.height];
+        let mut elapsed = 0;
+        self.pieces.clear();
+        for (i, frame) in self.frames.iter().enumerate() {
+            let palette = self.chosen[i];
+            let clear = self.palettes[palette].len() as u8;
+            let mut indices = self.indices[i].clone();
+            for ((index, pixel), shown) in indices.iter_mut().zip(frame).zip(&mut shown) {
+                if pixel.a == 0 || !self.redraw && shown.a > 0 && distance(*pixel, *shown) <= tolerance {
+                    *index = clear;
+                } else {
+                    *shown = *pixel;
+                }
+            }
+            elapsed += self.delays[i];
+            let bounds = bounds(&indices, self.width, clear);
+            if bounds.is_none()
+                && !self.redraw
+                && let Some(last) = self.pieces.last_mut()
+            {
+                last.until = elapsed;
+                continue;
+            }
+            let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
+            let pixels = (y..y + h)
+                .flat_map(|row| &indices[row * self.width + x..row * self.width + x + w])
+                .copied()
+                .collect();
+            self.pieces.push(Piece { palette, bounds: (x, y, w, h), pixels, until: elapsed });
+        }
+        self.pieces.len()
+    }
+
+    /// Color numbers of a piece, for `gif_pack`.
+    pub fn piece_pixels(&mut self, piece: usize) -> Vec<u8> {
+        std::mem::take(&mut self.pieces[piece].pixels)
+    }
+
+    /// Palette of a piece, for `gif_pack`.
+    pub fn piece_palette(&self, piece: usize) -> Vec<u8> {
+        self.palettes[self.pieces[piece].palette].as_bytes().to_vec()
+    }
+
+    /// Writes the file from the packed pieces.
+    pub fn finish(&self, packed: Vec<js_sys::Uint8Array>) -> Vec<u8> {
+        self.write(packed.into_iter().map(|piece| piece.to_vec()))
     }
 }
 
 impl GifBuilder {
-    fn build(
-        &mut self,
-        colors: u32,
-        dither: f32,
-        lossy: u32,
-        per_frame: bool,
-        progress: &dyn Fn(f64),
-    ) -> Result<Vec<u8>, imagequant::Error> {
-        // One slot stays free for the transparent index.
-        let colors = colors.clamp(3, 256) - 1;
-        let key = (colors, dither.to_bits(), per_frame);
-        let quantized = match self.quantized.take() {
-            Some(q) if q.key == key => q,
-            _ => self.quantize(key, dither, progress)?,
-        };
-
+    fn write(&self, packed: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
+        let shared = self.palettes.len() == 1;
         let mut out = b"GIF89a".to_vec();
         out.extend((self.width as u16).to_le_bytes());
         out.extend((self.height as u16).to_le_bytes());
-        if per_frame {
-            out.extend([0x70, 0, 0]);
+        if shared {
+            out.extend([0xF0 | table_bits(&self.palettes[0]) as u8 - 1, 0, 0]);
+            write_palette(&mut out, &self.palettes[0]);
         } else {
-            out.extend([0xF0 | table_bits(&quantized.palettes[0]) as u8 - 1, 0, 0]);
-            write_palette(&mut out, &quantized.palettes[0]);
+            out.extend([0x70, 0, 0]);
         }
         if self.loops >= 0 && self.frames.len() > 1 {
             out.extend(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01");
             out.extend((self.loops as u16).to_le_bytes());
             out.push(0);
         }
-
-        // Pixels can only be left alone between frames, never made clear again, so
-        // animations that uncover their background redraw every frame from nothing.
-        let redraw = self.frames.windows(2).any(|pair| {
-            pair[0].iter().zip(&pair[1]).any(|(old, new)| old.a > 0 && new.a == 0)
-        });
-        let tolerance = (lossy * 3) as i32;
-        let mut shown = vec![CLEAR; self.width * self.height];
-        let mut lzw = Lzw::new();
-        let mut elapsed = 0u32;
-        let mut written = 0u32;
-        // The previous frame waits here until its delay is final.
-        let mut pending: Option<Vec<u8>> = None;
-        let total = self.frames.len();
-
-        for (i, frame) in self.frames.iter().enumerate() {
-            let palette = &quantized.palettes[if per_frame { i } else { 0 }];
-            let clear = palette.len() as u8;
-            let mut indices = quantized.frames[i].clone();
-            for ((index, pixel), shown) in indices.iter_mut().zip(frame).zip(&mut shown) {
-                if pixel.a == 0 || !redraw && shown.a > 0 && distance(*pixel, *shown) <= tolerance {
-                    *index = clear;
-                } else {
-                    *shown = *pixel;
-                }
-            }
-
-            let bounds = bounds(&indices, self.width, clear);
-            if bounds.is_none() && pending.is_some() && !redraw {
-                elapsed += self.delays[i];
-                continue;
-            }
-            if let Some(block) = pending.take() {
-                write_frame(&mut out, block, elapsed, &mut written, redraw, total > 1);
-            }
-            elapsed += self.delays[i];
-
-            let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
-            let cropped: Vec<u8> = (y..y + h)
-                .flat_map(|row| &indices[row * self.width + x..row * self.width + x + w])
-                .copied()
-                .collect();
-            let bits = table_bits(palette);
-            // First byte carries the transparent index to the control block.
-            let mut block = vec![clear, 0x2C];
-            for value in [x, y, w, h] {
-                block.extend((value as u16).to_le_bytes());
-            }
-            if per_frame {
-                block.push(0x80 | bits as u8 - 1);
-                write_palette(&mut block, palette);
+        let mut written = 0;
+        for (piece, data) in self.pieces.iter().zip(packed) {
+            let palette = &self.palettes[piece.palette];
+            // Rounding against the running total keeps long animations in time.
+            let delay = if self.frames.len() > 1 {
+                ((piece.until + 5) / 10).saturating_sub(written).max(2)
             } else {
-                block.push(0);
+                0
+            };
+            written += delay;
+            let disposal = if self.redraw { 2 } else { 1 };
+            out.extend([0x21, 0xF9, 4, disposal << 2 | 1]);
+            out.extend((delay.min(65535) as u16).to_le_bytes());
+            out.extend([palette.len() as u8, 0, 0x2C]);
+            let (x, y, w, h) = piece.bounds;
+            for value in [x, y, w, h] {
+                out.extend((value as u16).to_le_bytes());
             }
-            block.push(bits.max(2) as u8);
-            for sub_block in lzw.encode(&cropped, palette, bits.max(2), lossy).chunks(255) {
-                block.push(sub_block.len() as u8);
-                block.extend(sub_block);
+            let bits = table_bits(palette);
+            if shared {
+                out.push(0);
+            } else {
+                out.push(0x80 | bits as u8 - 1);
+                write_palette(&mut out, palette);
             }
-            block.push(0);
-            pending = Some(block);
-            progress(0.6 + 0.4 * (i + 1) as f64 / total as f64);
-        }
-        if let Some(block) = pending {
-            write_frame(&mut out, block, elapsed, &mut written, redraw, total > 1);
+            out.push(bits.max(2) as u8);
+            for block in data.chunks(255) {
+                out.push(block.len() as u8);
+                out.extend(block);
+            }
+            out.push(0);
         }
         out.push(0x3B);
-        self.quantized = Some(quantized);
-        Ok(out)
+        out
+    }
+}
+
+fn attributes(colors: u32, speed: i32) -> Result<imagequant::Attributes, imagequant::Error> {
+    let mut attributes = imagequant::new();
+    // One slot stays free for the transparent index.
+    attributes.set_max_colors(colors.clamp(3, 256) - 1)?;
+    attributes.set_speed(speed)?;
+    Ok(attributes)
+}
+
+/// A frame drawn with a palette.
+#[wasm_bindgen]
+pub struct Remapped {
+    palette: Vec<RGBA8>,
+    indices: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl Remapped {
+    #[wasm_bindgen(getter)]
+    pub fn palette(&self) -> Vec<u8> {
+        self.palette.as_bytes().to_vec()
     }
 
-    fn quantize(
-        &self,
-        key: (u32, u32, bool),
-        dither: f32,
-        progress: &dyn Fn(f64),
-    ) -> Result<Quantized, imagequant::Error> {
-        let (colors, _, per_frame) = key;
-        let mut attributes = imagequant::new();
-        attributes.set_max_colors(colors)?;
-        attributes.set_speed(if per_frame { 7 } else { 4 })?;
-        let image = |frame| attributes.new_image_borrowed(frame, self.width, self.height, 0.0);
-
-        let mut shared: Option<QuantizationResult> = None;
-        if !per_frame {
-            let mut histogram = Histogram::new(&attributes);
-            let step = self.frames.len().div_ceil(PALETTE_SAMPLES).max(1);
-            for frame in self.frames.iter().step_by(step) {
-                histogram.add_image(&attributes, &mut image(frame)?)?;
-            }
-            shared = Some(histogram.quantize(&attributes)?);
-        }
-
-        let mut quantized = Quantized { key, palettes: Vec::new(), frames: Vec::new() };
-        for (i, frame) in self.frames.iter().enumerate() {
-            let mut picture = image(frame)?;
-            let mut own;
-            let result = match &mut shared {
-                Some(result) => result,
-                None => {
-                    own = attributes.quantize(&mut picture)?;
-                    &mut own
-                }
-            };
-            result.set_dithering_level(dither)?;
-            let (palette, indices) = result.remapped(&mut picture)?;
-            if per_frame || i == 0 {
-                quantized.palettes.push(palette);
-            }
-            quantized.frames.push(indices);
-            progress(0.6 * (i + 1) as f64 / self.frames.len() as f64);
-        }
-        Ok(quantized)
+    pub fn into_indices(self) -> Vec<u8> {
+        self.indices
     }
+}
+
+/// Draws a frame with `palette`, or with up to `colors` of its own when that is empty.
+#[wasm_bindgen]
+pub fn gif_remap(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    colors: u32,
+    dither: f32,
+) -> Result<Remapped, JsError> {
+    remap(rgba.as_rgba(), width as usize, height as usize, palette.as_rgba(), colors, dither)
+        .map_err(err)
+}
+
+fn remap(
+    frame: &[RGBA8],
+    width: usize,
+    height: usize,
+    palette: &[RGBA8],
+    colors: u32,
+    dither: f32,
+) -> Result<Remapped, imagequant::Error> {
+    let mut attributes = attributes(colors, if palette.is_empty() { 7 } else { 4 })?;
+    let mut picture = attributes.new_image_borrowed(frame, width, height, 0.0)?;
+    let mut result = if palette.is_empty() {
+        attributes.quantize(&mut picture)?
+    } else {
+        attributes.set_max_colors((palette.len() as u32).max(2))?;
+        QuantizationResult::from_palette(&attributes, palette, 0.0)?
+    };
+    result.set_dithering_level(dither)?;
+    let (found, mut indices) = result.remapped(&mut picture)?;
+    if palette.is_empty() {
+        return Ok(Remapped { palette: found, indices });
+    }
+    // The library sorts the colors its own way.
+    let order: Vec<u8> = found
+        .iter()
+        .map(|color| {
+            let nearest = palette.iter().enumerate().min_by_key(|(_, other)| {
+                distance(*color, **other) + (color.a as i32 - other.a as i32).pow(2)
+            });
+            nearest.map_or(0, |(i, _)| i as u8)
+        })
+        .collect();
+    for index in &mut indices {
+        *index = order[*index as usize];
+    }
+    Ok(Remapped { palette: palette.to_vec(), indices })
+}
+
+/// Compresses color numbers. Higher `lossy` levels swap colors for similar ones.
+#[wasm_bindgen]
+pub fn gif_pack(pixels: &[u8], palette: &[u8], lossy: u32) -> Vec<u8> {
+    let palette = palette.as_rgba();
+    Lzw::new().encode(pixels, palette, table_bits(palette).max(2), lossy)
 }
 
 fn distance(a: RGBA8, b: RGBA8) -> i32 {
@@ -244,24 +335,6 @@ fn write_palette(out: &mut Vec<u8>, palette: &[RGBA8]) {
         let color = palette.get(i).copied().unwrap_or(CLEAR);
         out.extend([color.r, color.g, color.b]);
     }
-}
-
-fn write_frame(
-    out: &mut Vec<u8>,
-    block: Vec<u8>,
-    elapsed: u32,
-    written: &mut u32,
-    redraw: bool,
-    animated: bool,
-) {
-    // Rounding against the running total keeps long animations in time.
-    let delay = if animated { ((elapsed + 5) / 10).saturating_sub(*written).max(2) } else { 0 };
-    *written += delay;
-    let disposal = if redraw { 2 } else { 1 };
-    out.extend([0x21, 0xF9, 4, disposal << 2 | 1]);
-    out.extend((delay.min(65535) as u16).to_le_bytes());
-    out.extend([block[0], 0]);
-    out.extend(&block[1..]);
 }
 
 /// Smallest rectangle containing every drawn pixel, as x, y, width, height.
@@ -290,6 +363,8 @@ struct Lzw {
     /// Exact lookup of (code, next value), used when nothing may change.
     table: Vec<(u32, u16)>,
     stack: Vec<Step>,
+    /// Single colors similar to each color of the palette.
+    starts: Vec<Vec<Step>>,
 }
 
 #[derive(Clone, Copy)]
@@ -326,6 +401,7 @@ impl Lzw {
             value: vec![0; MAX_CODES],
             table: vec![(u32::MAX, 0); MAX_CODES * 4],
             stack: Vec::new(),
+            starts: Vec::new(),
         }
     }
 
@@ -336,13 +412,26 @@ impl Lzw {
         let mut size = bits + 1;
         self.reset(clear_code);
         out.push(clear_code, size);
+        let limit = (lossy * 10) as i32;
+        if lossy > 0 {
+            let codes = (palette.len() as u16 + 1).min(clear_code);
+            self.starts = (0..codes)
+                .map(|wanted| {
+                    let step = |code| {
+                        let (carry, error) = compare(wanted as u8, code as u8, [0; 3], palette, limit)?;
+                        Some(Step { node: code, length: 1, carry, error })
+                    };
+                    (0..codes).filter_map(step).collect()
+                })
+                .collect();
+        }
 
         let mut at = 0;
         while at < pixels.len() {
             let (node, length) = if lossy == 0 {
                 self.longest_exact(&pixels[at..])
             } else {
-                self.longest_similar(&pixels[at..], palette, clear_code, (lossy * 10) as i32)
+                self.longest_similar(&pixels[at..], palette, limit)
             };
             out.push(node, size);
             at += length;
@@ -417,16 +506,11 @@ impl Lzw {
         &mut self,
         pixels: &[u8],
         palette: &[RGBA8],
-        clear_code: u16,
         limit: i32,
     ) -> (u16, usize) {
         let mut best = Step { node: pixels[0] as u16, length: 1, carry: [0; 3], error: 0 };
         self.stack.clear();
-        for code in 0..(palette.len() as u16 + 1).min(clear_code) {
-            if let Some((carry, error)) = compare(pixels[0], code as u8, [0; 3], palette, limit) {
-                self.stack.push(Step { node: code, length: 1, carry, error });
-            }
-        }
+        self.stack.extend_from_slice(&self.starts[pixels[0] as usize]);
         while let Some(step) = self.stack.pop() {
             if step.length > best.length || step.length == best.length && step.error < best.error {
                 best = step;
@@ -492,7 +576,15 @@ mod tests {
         for frame in frames {
             builder.add(frame, 70).ok().unwrap();
         }
-        let gif = builder.build(256, 0.0, lossy, per_frame, &|_| {}).unwrap();
+        let palette = if per_frame { Vec::new() } else { builder.palette(256).ok().unwrap() };
+        for i in 0..builder.length() {
+            let made = gif_remap(&builder.frame(i), 97, 50, &palette, 256, 0.0).ok().unwrap();
+            builder.set_indices(i, &made.palette(), made.into_indices());
+        }
+        let packed: Vec<_> = (0..builder.plan(lossy))
+            .map(|i| gif_pack(&builder.piece_pixels(i), &builder.piece_palette(i), lossy))
+            .collect();
+        let gif = builder.write(packed.into_iter());
         (Animation::open(&gif).ok().unwrap(), gif.len())
     }
 

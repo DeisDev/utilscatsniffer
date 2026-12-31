@@ -79,8 +79,9 @@ async function heic(bytes: Uint8Array): Promise<Pixels> {
   return context.getImageData(0, 0, width, height);
 }
 
-export async function decodeStill(blob: Blob, name: string): Promise<Pixels> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
+/** `known` are the bytes of the blob, when they were already read. */
+export async function decodeStill(blob: Blob, name: string, known?: Uint8Array): Promise<Pixels> {
+  const bytes = known ?? new Uint8Array(await blob.arrayBuffer());
   const format = sniff(bytes, name);
   try {
     if (format === 'heic') return await native(blob).catch(() => heic(bytes));
@@ -91,7 +92,7 @@ export async function decodeStill(blob: Blob, name: string): Promise<Pixels> {
     if (format === 'avif') {
       return await native(blob).catch(async () => {
         const { default: decode } = await import('@jsquash/avif/decode.js');
-        return (await decode(bytes.buffer)) as Pixels;
+        return (await decode(bytes.buffer as ArrayBuffer)) as Pixels;
       });
     }
     // A canvas rounds half-transparent colors, so files that may have them go

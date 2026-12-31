@@ -28,12 +28,39 @@ export const showsJxl = () =>
     .then(createImageBitmap)
     .then(() => true, () => false));
 
-export async function measure(blob: Blob, name: string): Promise<Measured> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
+export async function measure(source: Blob | Uint8Array, name: string): Promise<Measured> {
+  const bytes = source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
   const format = sniff(bytes, name);
   const [width, height] =
-    format === 'jxl' ? jxlSize(bytes) : format === 'avif' || format === 'heic' ? heifSize(bytes) : await rustSize(bytes, format);
+    format === 'jxl' ? jxlSize(bytes) : format === 'avif' || format === 'heic' ? heifSize(bytes) : (commonSize(bytes, format) ?? (await rustSize(bytes, format)));
   return { format, width, height, frames: countFrames(bytes, format) };
+}
+
+/** Sizes of the usual formats, so most pictures never need the big Rust module. */
+function commonSize(bytes: Uint8Array, format: string): [number, number] | undefined {
+  const view = viewOf(bytes);
+  if (bytes.length < 32) return undefined;
+  if (format === 'png') return [view.getUint32(16), view.getUint32(20)];
+  if (format === 'gif') return [view.getUint16(6, true), view.getUint16(8, true)];
+  if (format === 'webp') {
+    const kind = String.fromCharCode(...bytes.subarray(12, 16));
+    if (kind === 'VP8 ') return [view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff];
+    if (kind === 'VP8L') {
+      const packed = view.getUint32(21, true);
+      return [(packed & 0x3fff) + 1, ((packed >> 14) & 0x3fff) + 1];
+    }
+    if (kind === 'VP8X') return [(view.getUint32(24, true) & 0xffffff) + 1, (view.getUint32(26, true) >>> 8) + 1];
+  }
+  if (format === 'jpeg') {
+    for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff; i += 2 + view.getUint16(i + 2)) {
+      // Markers may be padded.
+      while (bytes[i + 1] === 0xff) i++;
+      const marker = bytes[i + 1]!;
+      const isFrame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);
+      if (isFrame && i + 9 < bytes.length) return [view.getUint16(i + 7), view.getUint16(i + 5)];
+    }
+  }
+  return undefined;
 }
 
 /** Damaged files count as empty. Decoding them reports the error. */
@@ -123,14 +150,14 @@ function countFrames(bytes: Uint8Array, format: string): number {
 
 const pixels = (width: number, height: number) => width * height;
 
-/** Asks for the memory to turn one picture into another. */
+/** Asks for the memory to turn one picture into another. Returns how many versions may be encoded at once. */
 export async function reserveStill(
   context: Context,
   blob: Blob,
   source: Measured,
   format: string,
-  options: { lossless: boolean; resize: ResizeOptions; rotate: number; flip: boolean },
-) {
+  options: { mode: string; lossless: boolean; resize: ResizeOptions; rotate: number; flip: boolean },
+): Promise<number> {
   const from = pixels(source.width, source.height);
   const to = pixels(...outputSize(source.width, source.height, options.resize));
   const bySafari = await showsJxl();
@@ -140,11 +167,16 @@ export async function reserveStill(
   if (source.format === 'jxl') bytes += from * 12;
   else if (!native.includes(source.format) && format !== 'png') bytes += from * 8;
   if (to !== from || options.rotate || options.flip) bytes += to * 8;
-  bytes += to * ((options.lossless && encodingLossless[format]) || encoding[format] || 19);
+  const once = to * ((options.lossless && encodingLossless[format]) || encoding[format] || 19);
+  const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.2e9;
+  // A size search tries several qualities at the same time. AVIF spreads each one over the cores instead.
+  const lanes = options.mode === 'size' && format !== 'avif' ? Math.max(1, Math.min(6, context.threads, Math.floor(room / once))) : 1;
+  bytes += once * lanes;
   // Previews are PNG copies, and a JPEG XL result is decoded for its own.
   if (!shown(source.format)) bytes += from * 10;
   if (!shown(format)) bytes += to * (format === 'jxl' ? 26 : 10);
   await context.reserve(bytes, `${source.format}-${format}`);
+  return lanes;
 }
 
 /** Asks for the memory to encode an animation whose frames take `perPixel` bytes until then. */

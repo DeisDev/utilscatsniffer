@@ -1,0 +1,22 @@
+/** Steps of a job that can run on any worker. */
+import { loadRust, type Pixels } from './decode';
+import { encodeStill, type Settings } from './encode';
+
+export const tasks = {
+  encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
+
+  /** Draws a frame with a palette, or with one of its own when that is empty. */
+  async remap(frame: Uint8Array, width: number, height: number, palette: Uint8Array, colors: number, dither: number) {
+    const made = (await loadRust()).gif_remap(frame, width, height, palette, colors, dither);
+    return { palette: made.palette, indices: made.into_indices() };
+  },
+
+  async pack(pixels: Uint8Array, palette: Uint8Array, lossy: number): Promise<Uint8Array> {
+    return (await loadRust()).gif_pack(pixels, palette, lossy);
+  },
+};
+
+export type Tasks = typeof tasks;
+export type TaskName = keyof Tasks;
+export type TaskArgs<K extends TaskName> = Parameters<Tasks[K]>;
+export type TaskResult<K extends TaskName> = Awaited<ReturnType<Tasks[K]>>;

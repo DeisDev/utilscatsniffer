@@ -11,7 +11,7 @@ import {
   type PDFObject,
 } from '@cantoo/pdf-lib';
 import { CodedError, serve, type Context } from '../lib/rpc';
-import { fitSize } from '../lib/target';
+import { fitSize, inTurn } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, sniff } from './decode';
 import { encodeStill } from './encode';
 import { measure } from './measure';
@@ -257,7 +257,7 @@ const handlers = serve({
     let bytes: Uint8Array;
     let fits = true;
     if (options.mode === 'size') {
-      const best = await fitSize(attempt, options.target * 1e6, { low: 35, high: 90, mayShrink: pictures.length > 0 });
+      const best = await fitSize(inTurn(attempt), options.target * 1e6, { low: 35, high: 90, mayShrink: pictures.length > 0 });
       ({ fits, value: bytes } = best);
     } else {
       ({ value: bytes } = await attempt(options.quality, 1));

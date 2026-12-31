@@ -1,11 +1,30 @@
-// The package's own loader starts a thread pool, but each picture already has a
-// worker of its own, so the single-threaded module is used directly.
-import init, { optimise } from '@jsquash/oxipng/codec/pkg/squoosh_oxipng.js';
 import wasmUrl from '@jsquash/oxipng/codec/pkg/squoosh_oxipng_bg.wasm?url';
+import threadedUrl from '@jsquash/oxipng/codec/pkg-parallel/squoosh_oxipng_bg.wasm?url';
+import type { Pixels } from './decode';
 
-let ready: Promise<unknown> | undefined;
+type Module = Pick<typeof import('@jsquash/oxipng/codec/pkg/squoosh_oxipng.js'), 'optimise' | 'optimise_raw'>;
 
-export default async function (png: Uint8Array, level: number): Promise<Uint8Array> {
-  await (ready ??= init(wasmUrl));
-  return optimise(png, level, false, true);
+let single: Promise<Module> | undefined;
+let threaded: Promise<Module> | undefined;
+
+/** The threaded module always uses as many threads as it was started with. */
+function load(threads: number): Promise<Module> {
+  if (threads > 1 && crossOriginIsolated) {
+    return (threaded ??= import('@jsquash/oxipng/codec/pkg-parallel/squoosh_oxipng.js').then(async (module) => {
+      await module.default(threadedUrl);
+      await module.initThreadPool(Math.min(threads, 8));
+      return module;
+    }));
+  }
+  return (single ??= import('@jsquash/oxipng/codec/pkg/squoosh_oxipng.js').then(async (module) => {
+    await module.default(wasmUrl);
+    return module;
+  }));
+}
+
+/** Makes a PNG from pixels, or a smaller one from a PNG. */
+export default async function (source: Uint8Array | Pixels, level: number, threads: number): Promise<Uint8Array> {
+  const { optimise, optimise_raw } = await load(threads);
+  if (source instanceof Uint8Array) return optimise(source, level, false, true);
+  return optimise_raw(source.data, source.width, source.height, level, false, true);
 }

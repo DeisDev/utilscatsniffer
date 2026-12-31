@@ -10,20 +10,24 @@ import {
 } from '../lib/image-options';
 import { CodedError, serve, type Context } from '../lib/rpc';
 import { fitSize } from '../lib/target';
+import { runAll } from './crew';
 import { animate, animationFrom, blobsAsFrames, rawFrames, type Frames } from './animate';
 import { bytesOf, decodeStill, loadRust, pixels, type Pixels } from './decode';
 import { encodeStill, optimizePng } from './encode';
-import { measure, reserveAnimation, reserveStill, showsJxl } from './measure';
+import { measure, reserveAnimation, reserveStill, showsJxl, type Measured } from './measure';
 
 /** The last source stays decoded, because changing settings re-encodes it. */
-let cache: { key: string; image: Pixels } | undefined;
+let cache: { key: string; measured: Measured; image: Pixels } | undefined;
 let animationCache: { key: string; frames: Frames; format: string } | undefined;
 
 const toBlob = (bytes: Uint8Array, format: string) =>
   new Blob([bytes as Uint8Array<ArrayBuffer>], { type: imageMime(format) });
 
 async function convert(context: Context, blob: Blob, name: string, key: string, options: ImageOptions): Promise<ImageResult> {
-  const measured = await measure(blob, name);
+  // Kept only while they are needed, because the pixels stay in memory as well.
+  let bytes: Uint8Array | undefined;
+  const read = async () => (bytes ??= new Uint8Array(await blob.arrayBuffer()));
+  const { measured } = cache?.key === key ? cache : { measured: await measure(await read(), name) };
   const sourceFormat = measured.format;
   // Formats that cannot be written come back as PNG.
   const writable = ['heic', 'svg', 'pnm', 'hdr', 'exr', 'dds', 'ff'].includes(sourceFormat) ? 'png' : sourceFormat;
@@ -41,12 +45,10 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     return animate(context, animation, { ...animationDefaults, format, mode, quality, target, mayShrink, resize });
   }
 
-  await reserveStill(context, blob, measured, format, options);
-  if (cache?.key !== key) {
-    // Lets go of the last picture before the next one is decoded.
-    cache = undefined;
-    cache = { key, image: await decodeStill(blob, name) };
-  }
+  const lanes = await reserveStill(context, blob, measured, format, options);
+  // Lets go of the last picture before the next one is decoded.
+  if (cache?.key !== key) cache = undefined;
+  cache ??= { key, measured, image: await decodeStill(blob, name, await read()) };
   const source = cache.image;
   context.progress(0.3);
   const turned = turn(source, options.rotate, options.flip);
@@ -54,8 +56,9 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
   const same = format === sourceFormat && frames === 1;
   let exif: Uint8Array | undefined;
   if (exifFormats.includes(sourceFormat) && (same || (options.keepExif && exifFormats.includes(format)))) {
-    exif = (await loadRust()).exif(new Uint8Array(await blob.arrayBuffer()));
+    exif = (await loadRust()).exif(await read());
   }
+  bytes = undefined;
   const kept = options.keepExif ? exif : undefined;
   // Encoding a file again never improves it, so its own size is a limit too.
   const targetBytes = Math.min(options.target * 1e6, same ? blob.size : Infinity) - (kept ? kept.length + 64 : 0);
@@ -78,48 +81,69 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     return image;
   };
 
-  let bytes: Uint8Array;
+  let made: Uint8Array;
   let quality: number | undefined;
   let final = { width, height };
   if (sizeMode) {
     let tries = 0;
-    const encode = async (q: number, scale: number) => {
+    const step = () => context.progress(0.3 + 0.7 * (1 - 0.75 ** (++tries / lanes)));
+    // PNG has no quality, so the scale becomes a number of colors.
+    const settings = (q: number) => (format === 'png' ? { ...options, colors: Math.max(2, Math.round(256 * (q / 100) ** 2)) } : { ...options, quality: q });
+    const encode = async (qualities: number[], scale: number) => {
       const image = await at(scale);
-      // PNG has no quality, so the scale becomes a number of colors.
-      const settings = format === 'png' ? { ...options, colors: Math.max(2, Math.round(256 * (q / 100) ** 2)) } : { ...options, quality: q };
-      const value = await encodeStill(image, format, settings);
-      context.progress(0.3 + 0.7 * (1 - 0.75 ** ++tries));
-      return { size: value.length, value: { bytes: value, width: image.width, height: image.height } };
+      const results =
+        lanes > 1
+          ? await runAll('encode', qualities.length, (i) => [image, format, settings(qualities[i]!)], { lanes, keep: true, onDone: step })
+          : [await encodeStill(image, format, settings(qualities[0]!), context.threads)];
+      if (lanes === 1) step();
+      return results.map((value) => ({ size: value.length, value: { bytes: value, width: image.width, height: image.height } }));
     };
-    const lossless = format === 'png' ? await encodeStill(await at(1), format, { ...options, lossless: true }) : undefined;
+    // Big pictures are tried out on a sample first, which takes a fraction of the time.
+    let sampled: { image: Pixels; from: Pixels; share: number } | undefined;
+    const rehearse = async (qualities: number[], scale: number) => {
+      const from = await at(scale);
+      if (sampled?.from !== from) sampled = { from, ...sample(from) };
+      const { image, share } = sampled;
+      const results = await runAll('encode', qualities.length, (i) => [image, format, settings(qualities[i]!)], { lanes: Math.min(6, context.threads), keep: true });
+      return results.map((value) => value.length / share);
+    };
+    const big = width * height > 2e6;
+    const whole = await at(1);
+    let lossless: Uint8Array | undefined;
+    if (format === 'png') {
+      const { image, share } = big ? sample(whole) : { image: whole, share: 1 };
+      const trial = await encodeStill(image, format, { ...options, lossless: true }, context.threads);
+      if (!big) lossless = trial;
+      else if (trial.length / share < targetBytes * 1.2) lossless = await encodeStill(whole, format, { ...options, lossless: true }, context.threads);
+    }
     if (lossless && lossless.length <= targetBytes) {
-      bytes = lossless;
+      made = lossless;
     } else {
       const high = format === 'png' ? 100 : 95;
-      const best = await fitSize(encode, targetBytes, { low: format === 'png' ? 35 : 40, high, mayShrink: options.mayShrink });
-      ({ bytes, ...final } = best.value);
+      const best = await fitSize(encode, targetBytes, { low: format === 'png' ? 35 : 40, high, mayShrink: options.mayShrink, lanes, rehearse: big ? rehearse : undefined });
+      ({ bytes: made, ...final } = best.value);
       quality = format === 'png' ? undefined : best.quality;
     }
   } else if (format === 'png' && sourceFormat === 'png' && options.lossless && turned === source && width === source.width && height === source.height && frames === 1) {
     // Optimizing the file itself keeps 16-bit color and profiles.
-    bytes = await optimizePng(new Uint8Array(await blob.arrayBuffer()), options.effort);
+    made = await optimizePng(new Uint8Array(await blob.arrayBuffer()), options.effort, context.threads);
   } else {
-    bytes = await encodeStill(await at(1), format, options);
+    made = await encodeStill(await at(1), format, options, context.threads);
   }
 
-  if (kept) bytes = (await loadRust()).with_exif(bytes, format, kept);
+  if (kept) made = (await loadRust()).with_exif(made, format, kept);
 
   // The original is better than a larger copy, unless it has details that should go.
   const untouched = same && turned === source && width === source.width && height === source.height && (options.keepExif || !exif);
-  if (untouched && bytes.length >= blob.size && (!sizeMode || blob.size <= options.target * 1e6)) {
-    bytes = new Uint8Array(await blob.arrayBuffer());
+  if (untouched && made.length >= blob.size && (!sizeMode || blob.size <= options.target * 1e6)) {
+    made = new Uint8Array(await blob.arrayBuffer());
     final = { width, height };
     quality = undefined;
   }
-  const fits = !sizeMode || bytes.length <= options.target * 1e6;
+  const fits = !sizeMode || made.length <= options.target * 1e6;
 
   const result: ImageResult = {
-    blob: toBlob(bytes, format),
+    blob: toBlob(made, format),
     format,
     ...final,
     sourceWidth: source.width,
@@ -138,6 +162,28 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
   return result;
 }
 
+/** Squares from all over a picture, joined into one about a ninth of its size. */
+function sample(image: Pixels): { image: Pixels; share: number } {
+  const side = 256;
+  const [columns, rows] = [Math.floor(image.width / side), Math.floor(image.height / side)];
+  if (columns < 3 || rows < 3) return { image, share: 1 };
+  const [across, down] = [Math.floor(columns / 3), Math.floor(rows / 3)];
+  const out = new ImageData(across * side, down * side);
+  const from = new Uint32Array(image.data.buffer, image.data.byteOffset, image.width * image.height);
+  const to = new Uint32Array(out.data.buffer);
+  for (let y = 0; y < out.height; y++) {
+    const row = Math.floor(y / side);
+    for (let column = 0; column < across; column++) {
+      // The offsets move along, so columns and rows of the picture do not line up with the squares.
+      const left = (column * 3 + ((row + column) % 3)) * side;
+      const top = (row * 3 + (column % 3)) * side;
+      const start = (top + (y % side)) * image.width + left;
+      to.set(from.subarray(start, start + side), y * out.width + column * side);
+    }
+  }
+  return { image: out, share: (out.width * out.height) / (image.width * image.height) };
+}
+
 async function preview(image: Pixels): Promise<Blob> {
   const rust = await loadRust();
   return toBlob(rust.encode(bytesOf(image), image.width, image.height, 'png'), 'png');
@@ -150,12 +196,23 @@ function turn(image: Pixels, rotate: number, flip: boolean): Pixels {
   const out = new ImageData(swap ? height : width, swap ? width : height);
   const from = new Uint32Array(image.data.buffer, image.data.byteOffset, width * height);
   const to = new Uint32Array(out.data.buffer);
-  for (let y = 0, i = 0; y < out.height; y++) {
-    for (let x = 0; x < out.width; x++, i++) {
-      const u = flip ? out.width - 1 - x : x;
-      const [sx, sy] =
-        rotate === 90 ? [y, height - 1 - u] : rotate === 180 ? [width - 1 - u, height - 1 - y] : rotate === 270 ? [width - 1 - y, u] : [u, y];
-      to[i] = from[sy * width + sx]!;
+  // Where the first pixel comes from, and how far apart its neighbors to the right and below are.
+  let [first, right, below] = {
+    0: [0, 1, width],
+    90: [(height - 1) * width, -width, 1],
+    180: [width * height - 1, -1, -width],
+    270: [width - 1, width, -1],
+  }[rotate] as [number, number, number];
+  if (flip) [first, right] = [first + right * (out.width - 1), -right];
+  // Going through small squares keeps both pictures in the processor's cache.
+  const side = 64;
+  for (let top = 0; top < out.height; top += side) {
+    for (let left = 0; left < out.width; left += side) {
+      const end = Math.min(left + side, out.width);
+      for (let y = top; y < Math.min(top + side, out.height); y++) {
+        let at = first + y * below + left * right;
+        for (let x = left, i = y * out.width + left; x < end; x++, i++, at += right) to[i] = from[at]!;
+      }
     }
   }
   return out;
