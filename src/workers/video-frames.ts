@@ -19,29 +19,49 @@ export async function videoFrames(
   const last = end > 0 ? Math.min(end, await track.computeDuration()) : await track.computeDuration();
   const times: number[] = [];
   for (let time = Math.max(start, first); time < last - 1e-3; time += 1 / fps) times.push(time);
-  await reserveAnimation(context, { width, height, frames: times.length }, 4, { format: options.format, resize: { ...options.resize, mode: 'none' } });
+  // Only a size search or playing backwards needs a frame again.
+  const keep = options.mode === 'size' || options.reverse;
+  await reserveAnimation(context, { width, height, frames: times.length }, keep ? 4 : 0, { format: options.format, resize: { ...options.resize, mode: 'none' } });
 
-  const sink = new CanvasSink(track, { width, height, fit: 'fill', poolSize: 2 });
+  const canvases = new CanvasSink(track, { width, height, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps([...times]);
   const images: Uint8Array[] = [];
-  for await (const result of sink.canvasesAtTimestamps(times)) {
-    if (!result) continue;
-    const canvas = result.canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
-    images.push(new Uint8Array(canvas.getImageData(0, 0, width, height).data.buffer));
+  let read = 0;
+  let current: Uint8Array | undefined;
+  /** Reads up to a frame. A gap in the video repeats the one before. */
+  async function image(index: number) {
+    while (read <= index) {
+      const { value: result, done } = await canvases.next();
+      if (result) {
+        const canvas = result.canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+        current = new Uint8Array(canvas.getImageData(0, 0, width, height).data.buffer);
+      }
+      if (!current) {
+        if (done) throw new CodedError('unsupported');
+        times.shift();
+        continue;
+      }
+      if (keep) images[read] = current;
+      read++;
+    }
+    return keep ? images[index]! : current!;
   }
-  if (!images.length) throw new CodedError('unsupported');
+  // Finds out now whether the frames can be read, while there is still another way.
+  await image(0);
   return {
     width,
     height,
-    length: images.length,
-    delays: images.map(() => 1000 / fps),
+    length: times.length,
+    delays: times.map(() => 1000 / fps),
     // Size searches may ask for smaller frames than were read.
     async frame(index, toWidth, toHeight) {
-      if (toWidth === width && toHeight === height) return images[index]!;
+      const data = await image(index);
+      if (toWidth === width && toHeight === height) return data;
       const { loadRust } = await import('./decode');
-      return (await loadRust()).resize(images[index]!, width, height, toWidth, toHeight, 'lanczos');
+      return (await loadRust()).resize(data, width, height, toWidth, toHeight, 'lanczos');
     },
     free() {
       images.length = 0;
+      void canvases.return();
     },
   };
 }
