@@ -1,3 +1,11 @@
+import type { Range } from './audio-options';
+
+/** What is chosen for one video. */
+export interface VideoExtra extends Range {
+  /** Name of loaded subtitles that become part of the picture. */
+  subtitles?: string;
+}
+
 export const videoFormats = ['mp4', 'webm', 'mkv', 'mov'] as const;
 export type VideoFormat = (typeof videoFormats)[number];
 

@@ -428,3 +428,25 @@ test('records sound and converts it', async ({ page }) => {
   const { bytes } = await download(page, 'Save recording.mp3');
   expect(bytes.length).toBeGreaterThan(20_000);
 });
+
+test('draws subtitles into a video', async ({ page }) => {
+  await open(page, 'video', fixture('clip.mp4'));
+  const bottom = () =>
+    page.locator('video').last().evaluate(async (player: HTMLVideoElement) => {
+      player.currentTime = 0.4;
+      await new Promise((resolve) => player.addEventListener('seeked', resolve, { once: true }));
+      const canvas = new OffscreenCanvas(player.videoWidth, player.videoHeight);
+      const context = canvas.getContext('2d')!;
+      context.drawImage(player, 0, 0);
+      return [...context.getImageData(0, canvas.height * 0.8, canvas.width, canvas.height * 0.2).data];
+    });
+  const convert = async () => {
+    await page.getByRole('button', { name: 'Convert', exact: true }).click();
+    await download(page, 'Save clip.mp4');
+    return bottom();
+  };
+  const before = await convert();
+  await page.locator('input[accept*=".srt"]').setInputFiles({ name: 'words.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:00,000 --> 00:00:30,000\nWWWWWWWWWW\n') });
+  const after = await convert();
+  expect(after.filter((value, i) => Math.abs(value - before[i]!) > 80).length).toBeGreaterThan(1000);
+});

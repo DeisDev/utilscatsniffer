@@ -180,6 +180,7 @@
     "syntax": "This text has a mistake in it, or it is in another format.",
     "syntaxLine": "There is a mistake near line {detail}.",
     "noText": "No text was found. Check the language, or try a sharper picture.",
+    "burnUnsupported": "Your browser can’t add subtitles to this video. Convert it to MP4 first.",
     "joinUnsupported": "Your browser can’t join these files. Convert them to MP4 first.",
     "unknown": "Something went wrong: {detail}"
   },
@@ -387,6 +388,10 @@
   "video": {
     "formats": { "mp4": "MP4 (H.264)", "webm": "WebM (VP9)", "mkv": "MKV (H.264)", "mov": "MOV (H.264)" },
     "copy": "Don’t re-encode",
+    "subtitles": "Subtitles",
+    "addSubtitles": "Add subtitles…",
+    "subtitlesHint": "They become part of the picture, so they show everywhere.",
+    "subtitlesCopy": "Turn off “Don’t re-encode” to add them.",
     "copyHint": "Changes only the container. Instant and lossless, but not every video fits every format.",
     "engine": "Encoder",
     "engineAuto": "Automatic",

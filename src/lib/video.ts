@@ -1,9 +1,8 @@
-import type { Range } from './audio-options';
 import type { MediaDetails } from './ffmpeg';
 import { mobile, trackWork } from './memory';
 import { CodedError } from './rpc';
 import { scratch } from './scratch';
-import { videoHeights, videoMime, type VideoOptions, type VideoResult } from './video-options';
+import { videoHeights, videoMime, type VideoExtra, type VideoOptions, type VideoResult } from './video-options';
 
 export interface VideoCall {
   signal?: AbortSignal;
@@ -51,7 +50,7 @@ interface Plan {
 
 const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
 
-function plan(size: number, details: MediaDetails, options: VideoOptions, range: Range): Plan {
+function plan(size: number, details: MediaDetails, options: VideoOptions, range: VideoExtra): Plan {
   const [sourceWidth, sourceHeight] = options.rotate % 180 ? [details.height, details.width] : [details.width, details.height];
   const duration = Math.max(0.1, (range.end ? Math.min(range.end, details.duration) : details.duration) - range.start);
   const fps = options.fps ? Math.min(options.fps, details.fps || options.fps) : details.fps || 30;
@@ -84,7 +83,7 @@ function plan(size: number, details: MediaDetails, options: VideoOptions, range:
   return { ...frame, fps, duration, videoBitrate, audioBitrate, average: options.mode === 'size' };
 }
 
-export async function convertVideo(file: File, details: MediaDetails, options: VideoOptions, range: Range, call: VideoCall = {}): Promise<VideoResult> {
+export async function convertVideo(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, call: VideoCall = {}): Promise<VideoResult> {
   const planned = plan(file.size, details, options, range);
   const target = options.target * 1e6;
   if (options.mode === 'copy') {
@@ -102,24 +101,46 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
     return blob;
   };
   let blob: Blob | undefined;
-  if (options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
+  // Only the browser can draw into the frames.
+  const drawn = !!range.subtitles;
+  if (drawn || options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
     try {
-      blob = await encode(withBrowser);
       // Graphics cards spend far too much on grain. Newer formats than H.264 do need more room here.
       const newer = details.video !== 'avc' && details.video !== 'h264';
       const original = file.size * Math.min(1, planned.duration / details.duration) * (newer ? 1.5 : 1);
-      if (!planned.average && blob.size > original) {
+      const limit = () => {
         planned.average = true;
         planned.videoBitrate = Math.max(20000, Math.floor((original * 0.9 * 8) / planned.duration - planned.audioBitrate));
+      };
+      // A look at a few places saves encoding a long video twice. Close calls still get a full try.
+      if (!planned.average && planned.duration > 20 && (await predict(file, details, options, range, planned, call)) > original * 1.2) limit();
+      blob = await encode(withBrowser);
+      if (!planned.average && blob.size > original) {
+        limit();
         blob = await encode(withBrowser);
       }
     } catch (error) {
       // Not every graphics card or browser reads every video, and only ffmpeg reads them all.
-      if (options.engine === 'fast' || !(error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
+      if (drawn && error instanceof CodedError && error.code === 'fastUnsupported') throw new CodedError('burnUnsupported', error.message);
+      if (drawn || options.engine === 'fast' || !(error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
     }
   }
   blob ??= await encode(withFfmpeg);
   return { blob, format: options.format, width: planned.width, height: planned.height, fits: options.mode !== 'size' || blob.size <= target };
+}
+
+/** The size a video would get, judged by three short pieces of it. */
+async function predict(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<number> {
+  const length = 1.5;
+  const pieces = await Promise.all(
+    [0.2, 0.5, 0.8].map((at) => {
+      const start = range.start + at * planned.duration;
+      const piece = { ...range, start, end: start + length };
+      return withBrowser(file, details, { ...options, audio: 'remove' }, piece, { ...planned, duration: length }, { signal: call.signal });
+    }),
+  );
+  const perSecond = pieces.reduce((sum, { size }) => sum + size, 0) / (pieces.length * length);
+  return (perSecond + planned.audioBitrate / 8) * planned.duration;
 }
 
 /** Whether the browser's encoder is worth its slightly bigger or rougher files. */
@@ -142,7 +163,7 @@ async function prefersBrowser(options: VideoOptions, { width, height, fps, durat
   });
 }
 
-async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
+async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   const { runFfmpeg } = await import('./ffmpeg');
   const output = `out.${options.format}`;
   const input = [...(range.start ? ['-ss', String(range.start)] : []), '-i', 'INPUT', '-t', planned.duration.toFixed(3)];
@@ -255,7 +276,7 @@ async function execute(conversion: import('mediabunny').Conversion, call: VideoC
 }
 
 /** Moves the streams into another container, or returns nothing when that takes ffmpeg. */
-async function remux(file: File, options: VideoOptions, range: Range, call: VideoCall): Promise<Blob | undefined> {
+async function remux(file: File, options: VideoOptions, range: VideoExtra, call: VideoCall): Promise<Blob | undefined> {
   // Only ffmpeg cuts between key frames without encoding.
   if (range.start) return undefined;
   const media = await import('mediabunny');
@@ -288,11 +309,11 @@ async function remux(file: File, options: VideoOptions, range: Range, call: Vide
   }
 }
 
-async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
+async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   return turn(() => encodeInBrowser(file, options, range, planned, call));
 }
 
-async function encodeInBrowser(file: File, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
+async function encodeInBrowser(file: File, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   call.signal?.throwIfAborted();
   call.onProgress?.(0);
   const media = await import('mediabunny');
@@ -307,6 +328,7 @@ async function encodeInBrowser(file: File, options: VideoOptions, range: Range, 
   // Browsers only write AAC at these rates.
   const aac = [96000, 128000, 160000, 192000];
   const sound = planned.audioBitrate || 128000;
+  const process = range.subtitles ? (await import('./burn')).subtitleDrawer(range.subtitles, width, height, range.start) : undefined;
   const out = await outputFor(media, options, ((bitrate + sound) / 8) * planned.duration);
   try {
     using input = new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(file) });
@@ -314,7 +336,7 @@ async function encodeInBrowser(file: File, options: VideoOptions, range: Range, 
       input,
       output: out.output,
       tracks: 'primary',
-      video: { width, height, fit: 'fill', rotate: options.rotate, frameRate: options.fps ? planned.fps : undefined, codec, quality, hardwareAcceleration, forceTranscode: true },
+      video: { width, height, fit: 'fill', rotate: options.rotate, frameRate: options.fps ? planned.fps : undefined, codec, quality, hardwareAcceleration, forceTranscode: true, process },
       audio:
         options.audio === 'remove'
           ? { discard: true }

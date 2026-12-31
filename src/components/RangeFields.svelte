@@ -48,7 +48,7 @@
       </div>
     </div>
   {/each}
-  <button type="button" disabled={whole} onclick={() => (range = { start: 0, end: 0 })}>{t('audio.trimReset')}</button>
+  <button type="button" disabled={whole} onclick={() => (range = { ...range, start: 0, end: 0 })}>{t('audio.trimReset')}</button>
 </div>
 
 <style>

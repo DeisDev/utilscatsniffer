@@ -1,11 +1,10 @@
 <script lang="ts">
-  import type { Range } from '../lib/audio-options';
   import { rename } from '../lib/files';
   import { t } from '../lib/i18n';
   import type { Job } from '../lib/jobs.svelte';
   import { videos as list } from '../lib/lists';
   import { mobile } from '../lib/memory';
-  import { videoFormats, videoHeights, type VideoResult } from '../lib/video-options';
+  import { videoFormats, videoHeights, type VideoExtra, type VideoResult } from '../lib/video-options';
   import FileJobs from './FileJobs.svelte';
   import Goal from './Goal.svelte';
   import IsolationNote from './IsolationNote.svelte';
@@ -15,7 +14,7 @@
   const id = $props.id();
   const o = $derived(list.options);
 
-  const nameFor = (job: Job<VideoResult, Range>) => rename(job.file.name, job.result?.format ?? o.format);
+  const nameFor = (job: Job<VideoResult, VideoExtra>) => rename(job.file.name, job.result?.format ?? o.format);
 </script>
 
 {#if !mobile && o.engine !== 'fast' && o.mode !== 'copy'}<IsolationNote text={t('video.slow')} busy={() => list.jobs.length > 0} />{/if}

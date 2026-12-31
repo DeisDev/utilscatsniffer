@@ -13,7 +13,7 @@ import { scan } from './scan';
 import { scanDefaults, type ScanOptions, type ScanResult } from './scan-options';
 import { convertSubtitles, subtitleDefaults, type SubtitleOptions, type SubtitleResult } from './subtitles';
 import { convertVideo, probeVideo } from './video';
-import { videoDefaults, type VideoOptions, type VideoResult } from './video-options';
+import { videoDefaults, type VideoExtra, type VideoOptions, type VideoResult } from './video-options';
 
 export const images = new JobList<ImageResult, ImageOptions>('images', imageDefaults, (job, options, call) =>
   convertImage(job.file, job.id, options, call),
@@ -57,7 +57,7 @@ export function detailsOf(file: File): Promise<MediaDetails> {
   return details;
 }
 
-export const videos = new JobList<VideoResult, VideoOptions, Range>(
+export const videos = new JobList<VideoResult, VideoOptions, VideoExtra>(
   'video',
   videoDefaults,
   async (job, options, call, range) => convertVideo(job.file, await detailsOf(job.file), options, range, call),

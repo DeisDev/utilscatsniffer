@@ -113,6 +113,19 @@ export interface SubtitleResult {
   count: number;
 }
 
+export async function readCues(source: Blob): Promise<Cue[]> {
+  const bytes = await source.arrayBuffer();
+  let text: string;
+  try {
+    text = new TextDecoder(new Uint8Array(bytes)[0] === 0xff ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    text = new TextDecoder('windows-1252').decode(bytes);
+  }
+  const cues = parseSubtitles(text);
+  if (!cues.length) throw new CodedError('noSubtitles');
+  return cues;
+}
+
 export async function convertSubtitles(file: File, options: SubtitleOptions, isVideo: boolean, call: { signal?: AbortSignal; onProgress?: (value: number) => void; onLoading?: (loading: boolean) => void }): Promise<SubtitleResult> {
   let source: Blob = file;
   if (isVideo) {
@@ -123,14 +136,7 @@ export async function convertSubtitles(file: File, options: SubtitleOptions, isV
       throw error instanceof CodedError && error.code === 'tooLarge' ? error : new CodedError('noSubtitles', String(error));
     }));
   }
-  const bytes = await source.arrayBuffer();
-  let text: string;
-  try {
-    text = new TextDecoder(new Uint8Array(bytes)[0] === 0xff ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    text = new TextDecoder('windows-1252').decode(bytes);
-  }
-  const cues = parseSubtitles(text)
+  const cues = (await readCues(source))
     .map(({ start, end, text }) => ({ start: start / options.speed + options.shift, end: end / options.speed + options.shift, text }))
     .filter(({ end }) => end > 0);
   if (!cues.length) throw new CodedError('noSubtitles');
