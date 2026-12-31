@@ -1,4 +1,5 @@
 mod encode;
+mod flac;
 mod opus;
 mod process;
 mod read;
@@ -126,10 +127,9 @@ pub fn flac_chunk(
     rate: u32,
     bits: u32,
     first: usize,
-) -> std::result::Result<FlacChunk, JsError> {
-    let (bytes, smallest, largest) =
-        encode::flac_chunk(samples, channels, rate, bits, first).map_err(js)?;
-    Ok(FlacChunk { bytes, smallest, largest })
+) -> FlacChunk {
+    let (bytes, smallest, largest) = encode::flac_chunk(samples, channels, rate, bits, first);
+    FlacChunk { bytes, smallest, largest }
 }
 
 /// Encodes one piece of a split Opus job. All but the first have a `lead`.
@@ -213,15 +213,10 @@ impl AudioJob {
         self.encoder.as_mut().map_or(Ok(Vec::new()), |encoder| encoder.join(packets, last)).map_err(js)
     }
 
-    pub fn set_frame_sizes(
-        &mut self,
-        smallest: usize,
-        largest: usize,
-    ) -> std::result::Result<(), JsError> {
-        self.encoder
-            .as_mut()
-            .map_or(Ok(()), |encoder| encoder.set_frame_sizes(smallest, largest))
-            .map_err(js)
+    pub fn set_frame_sizes(&mut self, smallest: usize, largest: usize) {
+        if let Some(encoder) = &mut self.encoder {
+            encoder.set_frame_sizes(smallest, largest);
+        }
     }
 
     /// File header, complete only after the last step.

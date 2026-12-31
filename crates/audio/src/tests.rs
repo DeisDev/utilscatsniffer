@@ -124,13 +124,13 @@ fn split_flac_is_the_same_file() {
             continue;
         }
         let (bytes, smallest, largest) =
-            encode::flac_chunk(&samples, 2, 44100, 16, blocks).unwrap();
+            encode::flac_chunk(&samples, 2, 44100, 16, blocks);
         blocks += samples.len() / 8 / 4096;
         sizes = (sizes.0.min(smallest), sizes.1.max(largest));
         body.extend(bytes);
     }
     let encoder = job.encoder.as_mut().unwrap();
-    encoder.set_frame_sizes(sizes.0, sizes.1).unwrap();
+    encoder.set_frame_sizes(sizes.0, sizes.1);
     let mut file = encoder.header().unwrap();
     assert_eq!(file[26..42], whole[26..42], "checksum of the samples");
     file.extend(body);
@@ -164,4 +164,46 @@ fn split_opus_has_no_seams() {
         made[seam.clone()].iter().zip(&original[0][seam]).map(|(a, b)| (a - b).powi(2)).sum()
     };
     assert!(error(&split[0]) < error(&whole[0]) * 1.5);
+}
+
+#[test]
+fn flac_keeps_difficult_sounds() {
+    let mut seed = 1u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as i32
+    };
+    for bits in [16u32, 24] {
+        let top = (1i32 << (bits - 1)) - 1;
+        for channels in [1, 2, 6] {
+            for frames in [1, 17, 63, 64, 100, 4096, 4097, 9000] {
+                let count = frames * channels;
+                let sounds: [(&str, Vec<i32>); 6] = [
+                    ("silence", vec![0; count]),
+                    ("noise", (0..count).map(|_| random() >> (32 - bits)).collect()),
+                    ("extremes", (0..count).map(|_| if random() < 0 { top } else { -top - 1 }).collect()),
+                    ("opposites", (0..count).map(|i| if (i / 50 + i % channels) % 2 == 0 { top } else { -top - 1 }).collect()),
+                    ("steps", (0..count).map(|i| (i / channels % 300) as i32 * 16 - 2000).collect()),
+                    ("click", (0..count).map(|i| if i == count / 2 { top } else { 0 }).collect()),
+                ];
+                for (name, sound) in sounds {
+                    let mut info = flac::Info::new(44100, channels, bits);
+                    let mut encoder = flac::Frames::new(44100, channels, bits);
+                    let mut body = Vec::new();
+                    for block in sound.chunks(flac::BLOCK * channels) {
+                        info.sum(block);
+                        encoder.write(block, &mut body);
+                    }
+                    let mut file = info.header(frames as u64);
+                    file.extend(body);
+                    let (_, result) = samples(&file);
+                    let scale = (1u32 << (bits - 1)) as f32;
+                    for (i, sample) in sound.iter().enumerate() {
+                        let made = (result[i % channels][i / channels] * scale) as i32;
+                        assert_eq!(made, *sample, "{name} with {frames} of {channels}x{bits}, sample {i}");
+                    }
+                }
+            }
+        }
+    }
 }

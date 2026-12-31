@@ -779,7 +779,6 @@
       "mp3": "Writing MP3 and OGG",
       "audioRead": "Reading audio",
       "opus": "Opus audio",
-      "flac": "Writing FLAC",
       "resample": "Changing the sample rate",
       "loudness": "Measuring loudness",
       "tags": "Song tags and cover art",

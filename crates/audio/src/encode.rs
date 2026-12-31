@@ -1,18 +1,15 @@
-use flacenc::{
-    bitsink::ByteSink,
-    component::{BitRepr, StreamInfo},
-    config,
-    encode_fixed_size_frame,
-    error::{Verified, Verify},
-    source::{Context, Fill, FrameBuf},
-};
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
-use crate::{Result, opus::OpusEncoder, process::Block, text};
+use crate::{
+    Result,
+    flac::{BLOCK, Frames, Info},
+    opus::OpusEncoder,
+    process::Block,
+    text,
+};
 
-const FLAC_BLOCK: usize = 4096;
 /// Samples per channel handed out at once when FLAC is encoded elsewhere.
-const FLAC_CHUNK: usize = FLAC_BLOCK * 64;
+const FLAC_CHUNK: usize = BLOCK * 64;
 /// 20 ms at 48 kHz.
 const OPUS_FRAME: usize = 960;
 /// Packets per chunk when Opus is encoded elsewhere.
@@ -48,11 +45,9 @@ pub struct Encoder {
 }
 
 struct Flac {
-    config: Verified<config::Encoder>,
-    info: StreamInfo,
-    context: Context,
+    info: Info,
+    frames: Frames,
     waiting: Vec<i32>,
-    count: usize,
     bits: u32,
     /// Hands out the samples, so `flac_chunk` can encode them side by side.
     split: bool,
@@ -88,8 +83,8 @@ impl Encoder {
             ("wav", "f32") => Kind::Wav(Sample::F32),
             ("aiff", "s16") => Kind::Aiff(int(16, true)),
             ("aiff", "s24") => Kind::Aiff(int(24, true)),
-            ("flac", "s16") => Kind::Flac(Box::new(Flac::new(rate, channels, 16)?)),
-            ("flac", "s24") => Kind::Flac(Box::new(Flac::new(rate, channels, 24)?)),
+            ("flac", "s16") => Kind::Flac(Box::new(Flac::new(rate, channels, 16))),
+            ("flac", "s24") => Kind::Flac(Box::new(Flac::new(rate, channels, 24))),
             ("opus", _) => Kind::Opus(Box::new(Opus::new(channels, bitrate)?)),
             _ => return Err(format!("unknown format {format}")),
         };
@@ -117,43 +112,47 @@ impl Encoder {
     pub fn push(&mut self, block: &Block) -> Result<Vec<u8>> {
         let frames = block[0].len();
         self.frames += frames as u64;
-        let mut interleaved = Vec::with_capacity(frames * self.channels);
-        for i in 0..frames {
-            interleaved.extend(block.iter().map(|channel| channel[i]));
-        }
+        let interleaved = interleave(block);
         let mut out = Vec::new();
         match &mut self.kind {
             Kind::Wav(sample) | Kind::Aiff(sample) => {
-                let sample = *sample;
-                for value in interleaved {
-                    match sample {
-                        Sample::U8 => out.push((quantize(value, 8, &mut self.dither) + 128) as u8),
-                        Sample::F32 => out.extend(value.to_le_bytes()),
-                        Sample::Int { bits, big_endian: false } => {
-                            let bytes = quantize(value, bits, &mut self.dither).to_le_bytes();
-                            out.extend(&bytes[..bits as usize / 8]);
-                        }
-                        Sample::Int { bits, big_endian: true } => {
-                            let shifted = quantize(value, bits, &mut self.dither) << (32 - bits);
-                            out.extend(&shifted.to_be_bytes()[..bits as usize / 8]);
+                let dither = &mut self.dither;
+                out = match *sample {
+                    Sample::U8 => {
+                        let samples = quantize(&interleaved, 8, dither);
+                        samples.iter().map(|value| (value + 128) as u8).collect()
+                    }
+                    Sample::F32 => bytes(&interleaved, |value| value.to_le_bytes()),
+                    Sample::Int { bits, big_endian } => {
+                        let samples = quantize(&interleaved, bits, dither);
+                        match (bits, big_endian) {
+                            (16, false) => bytes(&samples, |value| (value as i16).to_le_bytes()),
+                            (16, true) => bytes(&samples, |value| (value as i16).to_be_bytes()),
+                            (24, false) => bytes(&samples, |value| {
+                                let [a, b, c, _] = value.to_le_bytes();
+                                [a, b, c]
+                            }),
+                            (24, true) => bytes(&samples, |value| {
+                                let [_, a, b, c] = value.to_be_bytes();
+                                [a, b, c]
+                            }),
+                            _ => bytes(&samples, i32::to_le_bytes),
                         }
                     }
                 }
             }
             Kind::Flac(flac) => {
-                let bits = flac.bits;
-                let dither = &mut self.dither;
-                flac.waiting.extend(interleaved.into_iter().map(|v| quantize(v, bits, dither)));
+                flac.waiting.extend(quantize(&interleaved, flac.bits, &mut self.dither));
                 if flac.split {
                     let chunk = FLAC_CHUNK * self.channels;
                     let ready = flac.waiting.len() / chunk * chunk;
                     let samples: Vec<i32> = flac.waiting.drain(..ready).collect();
-                    return flac.hand_out(&samples);
+                    return Ok(flac.hand_out(&samples));
                 }
-                let full = FLAC_BLOCK * self.channels;
+                let full = BLOCK * self.channels;
                 while flac.waiting.len() >= full {
                     let block: Vec<i32> = flac.waiting.drain(..full).collect();
-                    flac.write(&block, self.channels, &mut out)?;
+                    flac.write(&block, &mut out);
                 }
             }
             Kind::Opus(opus) => {
@@ -184,10 +183,10 @@ impl Encoder {
             Kind::Flac(flac) => {
                 let rest = std::mem::take(&mut flac.waiting);
                 if flac.split {
-                    return flac.hand_out(&rest);
+                    return Ok(flac.hand_out(&rest));
                 }
                 if !rest.is_empty() {
-                    flac.write(&rest, self.channels, &mut out)?;
+                    flac.write(&rest, &mut out);
                 }
             }
             Kind::Opus(opus) if opus.split => {
@@ -224,12 +223,10 @@ impl Encoder {
     }
 
     /// Sizes of the smallest and largest frame that `flac_chunk` made.
-    pub fn set_frame_sizes(&mut self, smallest: usize, largest: usize) -> Result<()> {
+    pub fn set_frame_sizes(&mut self, smallest: usize, largest: usize) {
         if let Kind::Flac(flac) = &mut self.kind {
-            flac.info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK).map_err(text)?;
-            flac.info.set_frame_sizes(smallest, largest).map_err(text)?;
+            flac.info.set_frame_sizes(smallest, largest);
         }
-        Ok(())
     }
 
     pub fn header(&self) -> Result<Vec<u8>> {
@@ -274,15 +271,7 @@ impl Encoder {
                 out.extend((8 + data).to_be_bytes());
                 out.extend([0; 8]);
             }
-            Kind::Flac(flac) => {
-                let mut info = flac.info.clone();
-                info.set_total_samples(self.frames as usize);
-                info.set_md5_digest(&flac.context.md5_digest());
-                let mut sink = ByteSink::new();
-                info.write(&mut sink).map_err(text)?;
-                out.extend(b"fLaC\x80\0\0\x22");
-                out.extend(sink.as_slice());
-            }
+            Kind::Flac(flac) => out = flac.info.header(self.frames),
             Kind::Opus(_) => {}
         }
         Ok(out)
@@ -290,96 +279,40 @@ impl Encoder {
 }
 
 impl Flac {
-    fn new(rate: u32, channels: usize, bits: u32) -> Result<Flac> {
-        let mut config = config::Encoder::default();
-        config.block_size = FLAC_BLOCK;
-        let config = config.into_verified().map_err(|(_, e)| text(e))?;
-        Ok(Flac {
-            config,
-            info: StreamInfo::new(rate as usize, channels, bits as usize).map_err(text)?,
-            context: Context::new(bits as usize, channels),
+    fn new(rate: u32, channels: usize, bits: u32) -> Flac {
+        Flac {
+            info: Info::new(rate, channels, bits),
+            frames: Frames::new(rate, channels, bits),
             waiting: Vec::new(),
-            count: 0,
             bits,
             split: false,
-        })
-    }
-
-    fn hand_out(&mut self, samples: &[i32]) -> Result<Vec<u8>> {
-        self.context.fill_interleaved(samples).map_err(text)?;
-        Ok(samples.iter().flat_map(|sample| sample.to_le_bytes()).collect())
-    }
-
-    fn write(&mut self, samples: &[i32], channels: usize, out: &mut Vec<u8>) -> Result<()> {
-        // The encoder cannot take very short blocks, so a short tail is written plainly.
-        let frames = samples.len() / channels;
-        if frames < 64 {
-            self.context.fill_interleaved(samples).map_err(text)?;
-            out.extend(self.verbatim(samples, frames, channels));
-            return Ok(());
         }
-        let mut buffer = FrameBuf::with_size(channels, frames).map_err(text)?;
-        buffer.fill_interleaved(samples).map_err(text)?;
-        self.context.fill_interleaved(samples).map_err(text)?;
-        let frame = encode_fixed_size_frame(&self.config, &buffer, self.count, &self.info)
-            .map_err(text)?;
-        self.count += 1;
-        self.info.update_frame_info(&frame);
-        let mut sink = ByteSink::new();
-        frame.write(&mut sink).map_err(text)?;
-        out.extend(sink.as_slice());
-        Ok(())
     }
 
-    /// A frame with uncompressed subframes (RFC 9639, section 9.2.3).
-    fn verbatim(&self, samples: &[i32], frames: usize, channels: usize) -> Vec<u8> {
-        let mut bits = BitWriter::default();
-        bits.push(0b1111_1111_1111_1000, 16);
-        bits.push(0b0110, 4); // block size follows in 8 bits
-        bits.push(0, 4); // rate from the stream header
-        bits.push(channels as u64 - 1, 4);
-        bits.push(if self.bits == 16 { 0b100 } else { 0b110 }, 3);
-        bits.push(0, 1);
-        let mut number = Vec::new();
-        utf8_number(self.count as u64, &mut number);
-        number.iter().for_each(|b| bits.push(*b as u64, 8));
-        bits.push(frames as u64 - 1, 8);
-        let crc = crc8(&bits.out);
-        bits.push(crc as u64, 8);
-        for channel in 0..channels {
-            bits.push(0b0000_0010, 8);
-            for sample in samples.iter().skip(channel).step_by(channels) {
-                bits.push(*sample as u64 & ((1 << self.bits) - 1), self.bits);
-            }
-        }
-        let crc = crc16(&bits.out);
-        bits.push(crc as u64, 16);
-        bits.out
+    fn hand_out(&mut self, samples: &[i32]) -> Vec<u8> {
+        self.info.sum(samples);
+        bytes(samples, i32::to_le_bytes)
+    }
+
+    fn write(&mut self, samples: &[i32], out: &mut Vec<u8>) {
+        self.info.sum(samples);
+        self.frames.write(samples, out);
+        self.info.set_frame_sizes(self.frames.sizes.0, self.frames.sizes.1);
     }
 }
 
 /// Encodes samples that a split encoder handed out. `first` is the number of
 /// the first block. Returns the frames and the sizes of the smallest and largest.
-pub fn flac_chunk(
-    samples: &[u8],
-    channels: usize,
-    rate: u32,
-    bits: u32,
-    first: usize,
-) -> Result<(Vec<u8>, usize, usize)> {
+pub fn flac_chunk(samples: &[u8], channels: usize, rate: u32, bits: u32, first: usize) -> (Vec<u8>, usize, usize) {
     let samples: Vec<i32> =
         samples.as_chunks().0.iter().map(|bytes| i32::from_le_bytes(*bytes)).collect();
-    let mut flac = Flac::new(rate, channels, bits)?;
-    flac.count = first;
+    let mut frames = Frames::new(rate, channels, bits);
+    frames.count = first;
     let mut out = Vec::new();
-    let (mut smallest, mut largest) = (usize::MAX, 0);
-    for block in samples.chunks(FLAC_BLOCK * channels) {
-        let before = out.len();
-        flac.write(block, channels, &mut out)?;
-        smallest = smallest.min(out.len() - before);
-        largest = largest.max(out.len() - before);
+    for block in samples.chunks(BLOCK * channels) {
+        frames.write(block, &mut out);
     }
-    Ok((out, smallest, largest))
+    (out, frames.sizes.0, frames.sizes.1)
 }
 
 /// Encodes samples that a split encoder handed out. Every packet comes after its length.
@@ -396,52 +329,6 @@ pub fn opus_chunk(samples: &[u8], channels: usize, bitrate: u32, lead: bool) -> 
         }
     }
     Ok(out)
-}
-
-#[derive(Default)]
-struct BitWriter {
-    out: Vec<u8>,
-    buffer: u64,
-    used: u32,
-}
-
-impl BitWriter {
-    fn push(&mut self, value: u64, bits: u32) {
-        self.buffer = self.buffer << bits | value;
-        self.used += bits;
-        while self.used >= 8 {
-            self.used -= 8;
-            self.out.push((self.buffer >> self.used) as u8);
-        }
-    }
-}
-
-fn utf8_number(value: u64, out: &mut Vec<u8>) {
-    if value < 0x80 {
-        return out.push(value as u8);
-    }
-    let mut extra = 1;
-    while value >> (6 * extra + 6 - extra) != 0 {
-        extra += 1;
-    }
-    out.push((0xFFu16 << (7 - extra)) as u8 | (value >> (6 * extra)) as u8);
-    for i in (0..extra).rev() {
-        out.push(0x80 | (value >> (6 * i) & 0x3F) as u8);
-    }
-}
-
-fn crc8(data: &[u8]) -> u8 {
-    data.iter().fold(0, |crc, byte| {
-        (0..8).fold(crc ^ byte, |c, _| if c & 0x80 != 0 { c << 1 ^ 0x07 } else { c << 1 })
-    })
-}
-
-fn crc16(data: &[u8]) -> u16 {
-    data.iter().fold(0, |crc, byte| {
-        (0..8).fold(crc ^ (*byte as u16) << 8, |c, _| {
-            if c & 0x8000 != 0 { c << 1 ^ 0x8005 } else { c << 1 }
-        })
-    })
 }
 
 impl Opus {
@@ -519,26 +406,55 @@ impl Opus {
 }
 
 /// Triangular noise of one step, which hides rounding as a faint hiss.
-struct Dither(u32);
+struct Dither([u32; 8]);
 
 impl Dither {
     fn new() -> Dither {
-        Dither(0x9E37_79B9)
+        Dither(std::array::from_fn(|i| 0x9E37_79B9u32.wrapping_mul(2 * i as u32 + 1)))
     }
 
-    fn next(&mut self) -> f64 {
-        let mut uniform = || {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 17;
-            self.0 ^= self.0 << 5;
-            self.0 as f64 / u32::MAX as f64
-        };
-        uniform() - uniform()
+    /// Noise for four samples, which processors work out together.
+    fn next(&mut self) -> [f32; 4] {
+        for state in &mut self.0 {
+            *state ^= *state << 13;
+            *state ^= *state >> 17;
+            *state ^= *state << 5;
+        }
+        let uniform = self.0.map(|state| state as f32 / u32::MAX as f32);
+        std::array::from_fn(|i| uniform[i] - uniform[i + 4])
     }
 }
 
-fn quantize(sample: f32, bits: u32, dither: &mut Option<Dither>) -> i32 {
-    let scale = (1u64 << (bits - 1)) as f64;
-    let noise = dither.as_mut().map_or(0.0, Dither::next);
-    (sample as f64 * scale + noise).round().clamp(-scale, scale - 1.0) as i32
+/// Rounds samples to whole numbers.
+fn quantize(samples: &[f32], bits: u32, dither: &mut Option<Dither>) -> Vec<i32> {
+    let scale = (1u64 << (bits - 1)) as f32;
+    // For 32 bits the upper limit is not exact, but the conversion stops there too.
+    let whole = |value: f32| value.round_ties_even().clamp(-scale, scale - 1.0) as i32;
+    let Some(dither) = dither else { return samples.iter().map(|sample| whole(sample * scale)).collect() };
+    let mut out = Vec::with_capacity(samples.len());
+    for part in samples.chunks(4) {
+        out.extend(part.iter().zip(dither.next()).map(|(sample, noise)| whole(sample * scale + noise)));
+    }
+    out
+}
+
+fn interleave(block: &Block) -> Vec<f32> {
+    if let [left, right] = &block[..] {
+        return left.iter().zip(right).flat_map(|(left, right)| [*left, *right]).collect();
+    }
+    let mut out = vec![0.0; block.len() * block[0].len()];
+    for (i, channel) in block.iter().enumerate() {
+        for (frame, sample) in out.chunks_exact_mut(block.len()).zip(channel) {
+            frame[i] = *sample;
+        }
+    }
+    out
+}
+
+fn bytes<T: Copy, const N: usize>(values: &[T], write: impl Fn(T) -> [u8; N]) -> Vec<u8> {
+    let mut out = vec![0; values.len() * N];
+    for (bytes, value) in out.as_chunks_mut::<N>().0.iter_mut().zip(values) {
+        *bytes = write(*value);
+    }
+    out
 }
