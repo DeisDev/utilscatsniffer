@@ -2,9 +2,12 @@
 import type { packBlock } from './archive-wasm';
 import { loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
+import type { shrinkPicture } from './picture';
 
 export const tasks = {
   packBlock: async (...args: Parameters<typeof packBlock>) => (await import('./archive-wasm')).packBlock(...args),
+
+  shrinkPicture: async (...args: Parameters<typeof shrinkPicture>) => (await import('./picture')).shrinkPicture(...args),
 
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
 

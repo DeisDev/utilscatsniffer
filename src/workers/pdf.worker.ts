@@ -1,5 +1,4 @@
 import {
-  decodePDFRawStream,
   degrees,
   PDFArray,
   PDFDict,
@@ -14,7 +13,9 @@ import { CodedError, serve, type Context } from '../lib/rpc';
 import { fitSize, inTurn } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, sniff } from './decode';
 import { encodeStill } from './encode';
+import { runAll } from './crew';
 import { measure } from './measure';
+import type { PictureSource } from './picture';
 
 export interface PageSource {
   file: File;
@@ -73,38 +74,12 @@ async function embedPicture(target: PDFDocument, file: File) {
   return target.embedPng(rust.encode(bytesOf(image), image.width, image.height, 'png'));
 }
 
-/** Undoes the row filters PDF borrows from PNG. */
-function unfilter(data: Uint8Array, columns: number, pixel: number, rows: number): Uint8Array {
-  const stride = columns * pixel;
-  const out = new Uint8Array(stride * rows);
-  for (let y = 0; y < rows; y++) {
-    const type = data[y * (stride + 1)];
-    for (let x = 0; x < stride; x++) {
-      const raw = data[y * (stride + 1) + 1 + x]!;
-      const left = x >= pixel ? out[y * stride + x - pixel]! : 0;
-      const up = y ? out[(y - 1) * stride + x]! : 0;
-      const corner = y && x >= pixel ? out[(y - 1) * stride + x - pixel]! : 0;
-      let guess = 0;
-      if (type === 1) guess = left;
-      else if (type === 2) guess = up;
-      else if (type === 3) guess = (left + up) >> 1;
-      else if (type === 4) {
-        const p = left + up - corner;
-        const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - corner)];
-        guess = a <= b && a <= c ? left : b <= c ? up : corner;
-      }
-      out[y * stride + x] = raw + guess;
-    }
-  }
-  return out;
-}
-
 interface Picture {
   ref: PDFRef;
   dict: PDFDict;
   size: number;
   pixels: number;
-  load(): Promise<ImageData | undefined>;
+  source: PictureSource;
 }
 
 /** Pictures that can be made smaller without changing how the page looks. */
@@ -130,28 +105,17 @@ function findPictures(doc: PDFDocument): Picture[] {
     }
     if (channels !== 1 && channels !== 3) continue;
 
-    let load: Picture['load'] | undefined;
+    let source: PictureSource | undefined;
     if (name(filter) === 'DCTDecode') {
-      load = () => decodeStill(new Blob([object.contents as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }), 'a.jpg');
+      source = { jpeg: object.contents };
     } else if (name(filter) === 'FlateDecode') {
       let params = dict.lookup(PDFName.of('DecodeParms'));
       if (params instanceof PDFArray) params = params.size() ? params.lookup(0) : undefined;
       const predictor = params instanceof PDFDict ? (number(params, 'Predictor') ?? 1) : 1;
       if (predictor !== 1 && predictor < 10) continue;
-      load = async () => {
-        const plain = PDFRawStream.of(context.obj({ Filter: 'FlateDecode' }), object.contents);
-        let data = decodePDFRawStream(plain).decode();
-        if (predictor >= 10) data = unfilter(data, width, channels, height);
-        if (data.length < width * height * channels) return undefined;
-        const image = new ImageData(width, height);
-        for (let i = 0; i < width * height; i++) {
-          for (let c = 0; c < 3; c++) image.data[i * 4 + c] = data[i * channels + (channels === 3 ? c : 0)]!;
-          image.data[i * 4 + 3] = 255;
-        }
-        return image;
-      };
+      source = { deflated: object.contents, width, height, channels, filtered: predictor >= 10 };
     }
-    if (load) pictures.push({ ref, dict, size: object.contents.length, pixels: width * height, load });
+    if (source) pictures.push({ ref, dict, size: object.contents.length, pixels: width * height, source });
   }
   return pictures;
 }
@@ -212,38 +176,35 @@ const handlers = serve({
   async compress(context: Context, file: File, password: string | undefined, options: CompressOptions) {
     const doc = await open(file, password);
     const pictures = findPictures(doc);
-    await context.reserve(100e6 + file.size * 4 + Math.max(0, ...pictures.map(({ pixels }) => pixels)) * 35, 'compress');
+    const each = Math.max(1, ...pictures.map(({ pixels }) => pixels)) * 35;
+    const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.35e9;
+    const lanes = Math.max(1, Math.min(context.threads, Math.floor(room / each)));
+    await context.reserve(100e6 + file.size * 4 + each * lanes, 'compress');
     const longest = Math.max(...doc.getPages().map((p) => Math.max(p.getWidth(), p.getHeight())));
-    const rust = await loadRust();
-    let last: ImageData | undefined;
     let round = 0;
 
     const attempt = async (quality: number, scale: number) => {
       // A picture never needs more pixels than a full page at the chosen density.
       const limit = Math.max(64, (longest / 72) * options.dpi * scale);
       const replaced: [PDFRef, PDFObject][] = [];
+      const made = await runAll('shrinkPicture', pictures.length, (i) => [pictures[i]!.source, limit, quality], {
+        lanes,
+        onDone: (done) => {
+          const share = done / pictures.length;
+          context.progress(options.mode === 'size' ? 1 - 0.75 ** (round + share) : share);
+        },
+      });
       for (const [i, picture] of pictures.entries()) {
-        last = await picture.load().catch(() => undefined);
-        if (!last) continue;
-        const shrink = Math.min(1, limit / Math.max(last.width, last.height));
-        const [width, height] = [Math.max(1, Math.round(last.width * shrink)), Math.max(1, Math.round(last.height * shrink))];
-        if (shrink < 1) {
-          const small = rust.resize(bytesOf(last), last.width, last.height, width, height, 'lanczos');
-          last = new ImageData(new Uint8ClampedArray(small.buffer as ArrayBuffer), width, height);
-        }
-        const jpeg = await encodeStill(last, 'jpeg', { quality, lossless: false, effort: 'balanced', colors: 256, dither: 1, background: '#ffffff' });
-        if (jpeg.length < picture.size) {
-          const dict = picture.dict.clone(doc.context);
-          dict.set(PDFName.of('Width'), PDFNumber.of(width));
-          dict.set(PDFName.of('Height'), PDFNumber.of(height));
-          dict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
-          dict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
-          dict.set(PDFName.of('Length'), PDFNumber.of(jpeg.length));
-          dict.delete(PDFName.of('DecodeParms'));
-          replaced.push([picture.ref, PDFRawStream.of(dict, jpeg)]);
-        }
-        const share = (i + 1) / pictures.length;
-        context.progress(options.mode === 'size' ? 1 - 0.75 ** (round + share) : share);
+        const small = made[i];
+        if (!small || small.jpeg.length >= picture.size) continue;
+        const dict = picture.dict.clone(doc.context);
+        dict.set(PDFName.of('Width'), PDFNumber.of(small.width));
+        dict.set(PDFName.of('Height'), PDFNumber.of(small.height));
+        dict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+        dict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
+        dict.set(PDFName.of('Length'), PDFNumber.of(small.jpeg.length));
+        dict.delete(PDFName.of('DecodeParms'));
+        replaced.push([picture.ref, PDFRawStream.of(dict, small.jpeg)]);
       }
       round++;
       const originals = replaced.map(([ref]) => [ref, doc.context.lookup(ref)!] as const);

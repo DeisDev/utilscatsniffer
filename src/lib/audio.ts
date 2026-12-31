@@ -49,6 +49,32 @@ const withFfmpeg: Partial<Record<AudioOptions['format'], (bitrate: number, optio
   wma: (bitrate) => ['-c:a', 'wmav2', '-b:a', `${Math.max(24, bitrate)}k`],
 };
 
+/** The browser's own AAC encoder saves loading ffmpeg. Gives nothing where there is none for these settings. */
+async function browserAac(wav: Blob, { rate: sampleRate, channels }: { rate: number; channels: number }, bitrate: number, call: AudioCall): Promise<Blob | undefined> {
+  // The encoder of Windows quietly changes any other rate to one of these.
+  if (![96, 128, 160, 192].includes(bitrate) || typeof AudioEncoder === 'undefined') return undefined;
+  const { BlobSource, BufferTarget, canEncodeAudio, Conversion, Input, Mp4OutputFormat, Output, Quality, WAVE } = await import('mediabunny');
+  const quality = new Quality({ bitrate: bitrate * 1000 });
+  if (!(await canEncodeAudio('aac', { numberOfChannels: channels, sampleRate, quality }))) return undefined;
+  const target = new BufferTarget();
+  try {
+    using input = new Input({ formats: [WAVE], source: new BlobSource(wav) });
+    const conversion = await Conversion.init({
+      input,
+      output: new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target }),
+      audio: { codec: 'aac', quality },
+      showWarnings: false,
+    });
+    if (!conversion.isValid) return undefined;
+    call.signal?.addEventListener('abort', () => void conversion.cancel(), { once: true });
+    await conversion.execute();
+    return new Blob([target.buffer!], { type: audioMime.m4a });
+  } catch {
+    call.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
 export async function convertAudio(original: File, options: AudioOptions, range: Range, call: AudioCall = {}): Promise<AudioResult> {
   const { file, details } = await readable(original, call);
   const lossy = lossyAudio.includes(options.format);
@@ -72,6 +98,8 @@ export async function convertAudio(original: File, options: AudioOptions, range:
     // Processing stays in Rust; ffmpeg only packs the finished samples.
     const settings = { ...options, rate: options.rate || (options.format === 'wma' && details.rate > 48000 ? 48000 : 0) };
     const wav = await audioPool.call('convert', [file, file.name, settings, range, 0, options.depth === 's16' && options.format === 'alac' ? 'wav-s16' : 'wav-s24'], call);
+    const quick = options.format === 'm4a' ? await browserAac(wav.blob, wav, rate, call) : undefined;
+    if (quick) return withTags({ ...wav, blob: quick });
     const { runFfmpeg } = await import('./ffmpeg');
     const output = `out.${audioExtension(options.format)}`;
     const { blob } = await runFfmpeg({
