@@ -7,6 +7,7 @@ import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
 import { runWhile } from './crew';
+import { frameLength, joinMp3, Mp3Header, type Mp3Settings } from './mp3';
 import { Parts } from './parts';
 
 let ready: Promise<unknown> | undefined;
@@ -132,39 +133,106 @@ async function encodeOpus(context: Context, blob: Blob, ext: string, bitrate: nu
   }
 }
 
+/** Frames of MP3 per piece, and those before it that LAME needs to sound as if it had run all along. */
+const mp3Piece = 800;
+const mp3Lead = 100;
+
+async function encodeMp3(context: Context, lanes: number, job: rust.AudioJob, settings: Mp3Settings): Promise<Blob> {
+  const { rate, channels } = job;
+  const frame = frameLength(rate);
+  let held = Array.from({ length: channels }, () => new Float32Array());
+  let lead = 0;
+  let ended = false;
+  let total = 0;
+  const made = await runWhile(
+    'encodeMp3',
+    async () => {
+      if (ended) return undefined;
+      // A few more frames than wanted, because LAME looks ahead.
+      const wanted = (lead + mp3Piece + 4) * frame;
+      const blocks = held.map((samples) => [samples]);
+      let length = held[0]!.length;
+      while (length <= wanted && !ended) {
+        if (job.step()) {
+          blocks.forEach((list, i) => list.push(job.channel(i) as Float32Array<ArrayBuffer>));
+          length += blocks[0]!.at(-1)!.length;
+          total += blocks[0]!.at(-1)!.length;
+        } else ended = true;
+      }
+      held = blocks.map((list) => {
+        const all = new Float32Array(length);
+        let at = 0;
+        for (const block of list) {
+          all.set(block, at);
+          at += block.length;
+        }
+        return all;
+      });
+      const piece = ended ? held : held.map((samples) => samples.slice(0, wanted));
+      const before = lead;
+      held = held.map((samples) => samples.slice((lead + mp3Piece - mp3Lead) * frame));
+      lead = mp3Lead;
+      return [piece, rate, settings, before, ended ? Infinity : mp3Piece];
+    },
+    { lanes, onDone: () => context.progress(job.progress) },
+  );
+  const parts = new Parts();
+  const header = new Mp3Header();
+  for (const bytes of joinMp3(made)) {
+    header.add(bytes);
+    parts.push(bytes);
+  }
+  return parts.finish('', header.finish(total, rate, 'vbrQuality' in settings));
+}
+
 /** LAME and Vorbis take samples from the Rust pipeline. */
-async function encodeC(context: Context, blob: Blob, ext: string, options: AudioOptions, bitrate: number, settings: rust.Settings): Promise<Encoded> {
+async function encodeC(context: Context, blob: Blob, ext: string, options: AudioOptions, bitrate: number, settings: rust.Settings, split = true): Promise<Encoded> {
   const mp3 = options.format === 'mp3';
   if (mp3) {
     const rate = settings.rate || rust.probe(source(blob), ext).rate;
     settings.rate = mp3Rates.find((r) => r >= rate) ?? 48000;
   }
+  const lanes = split && mp3 ? lanesFor(context, blob, ext) : 1;
   const job = new rust.AudioJob(source(blob), ext, 'pcm', 0, settings);
   try {
     const common = { sampleRate: job.rate, channels: job.channels as 1 | 2 };
-    const encoder = await createEncoder(mp3 ? 'audio/mpeg' : 'audio/ogg', mp3 ? mp3Url : oggUrl);
+    let quality;
     if (mp3 && options.variable) {
       // LAME's V0 to V9 land near these average rates.
       const level = [245, 225, 190, 175, 165, 130, 115, 100, 85, 65].findIndex((average) => average <= bitrate);
-      encoder.configure({ ...common, vbrQuality: level < 0 ? 9 : level } as never);
+      quality = { vbrQuality: level < 0 ? 9 : level };
     } else if (mp3) {
       const top = job.rate < 32000 ? 160 : 320;
-      const fitting = mp3Bitrates.filter((b) => b <= Math.min(bitrate, top));
-      encoder.configure({ ...common, bitrate: fitting.at(-1) ?? 32 } as never);
+      quality = { bitrate: mp3Bitrates.filter((b) => b <= Math.min(bitrate, top)).at(-1) ?? 32 };
     } else {
       // Mono needs roughly half the bits for the same quality level.
-      encoder.configure({ ...common, vbrQuality: vorbisQuality(job.channels === 1 ? bitrate * 1.8 : bitrate) } as never);
+      quality = { vbrQuality: vorbisQuality(job.channels === 1 ? bitrate * 1.8 : bitrate) };
     }
+    if (lanes > 1) {
+      const whole = await encodeMp3(context, lanes, job, quality).catch(() => undefined);
+      // Some low bit rates only work in one go.
+      if (!whole) return await encodeC(context, blob, ext, options, bitrate, settings, false);
+      return { blob: whole, rate: job.rate, channels: job.channels, clipped: job.clipped };
+    }
+    const encoder = await createEncoder(mp3 ? 'audio/mpeg' : 'audio/ogg', mp3 ? mp3Url : oggUrl);
+    encoder.configure({ ...common, ...quality } as never);
     const parts = new Parts();
+    const header = new Mp3Header();
+    const add = (bytes: Uint8Array) => {
+      if (mp3) header.add(bytes);
+      parts.push(bytes.slice());
+    };
+    let total = 0;
     while (job.step()) {
       const samples = [job.channel(0)];
+      total += samples[0]!.length;
       if (job.channels === 2) samples.push(job.channel(1));
       const bytes = encoder.encode(samples as never);
-      if (bytes.length) parts.push(bytes.slice());
+      if (bytes.length) add(bytes);
       context.progress(job.progress);
     }
-    parts.push(encoder.finalize().slice());
-    return { blob: parts.finish(), rate: job.rate, channels: job.channels, clipped: job.clipped };
+    add(encoder.finalize());
+    return { blob: parts.finish('', mp3 ? header.finish(total, job.rate, options.variable) : undefined), rate: job.rate, channels: job.channels, clipped: job.clipped };
   } finally {
     job.free();
   }

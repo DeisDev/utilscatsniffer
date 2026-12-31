@@ -2,6 +2,7 @@
 import type { packBlock } from './archive-wasm';
 import { loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
+import type { encodeMp3 } from './mp3';
 import type { shrinkPicture } from './picture';
 import type { compressStrip } from './strips';
 
@@ -34,6 +35,8 @@ export const tasks = {
   async opus(samples: Uint8Array, channels: number, bitrate: number, lead: boolean): Promise<Uint8Array> {
     return (await loadAudio()).opus_chunk(samples, channels, bitrate, lead);
   },
+
+  encodeMp3: async (...args: Parameters<typeof encodeMp3>) => (await import('./mp3')).encodeMp3(...args),
 
   compressStrip: async (...args: Parameters<typeof compressStrip>) => (await import('./strips')).compressStrip(...args),
 

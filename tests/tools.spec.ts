@@ -135,6 +135,38 @@ test('converts OGG to 24-bit WAV', async ({ page }) => {
   expect(bytes.readUInt16LE(format + 22)).toBe(24);
 });
 
+test('writes a long MP3 in pieces that fit together', async ({ page }) => {
+  const samples = 44100 * 40;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF');
+  wav.writeUInt32LE(36 + samples * 2, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(44100, 24);
+  wav.writeUInt32LE(88200, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(12000 * Math.sin(i / 20)), 44 + i * 2);
+  await open(page, 'audio');
+  await choose(page, { name: 'long.wav', mimeType: 'audio/wav', buffer: wav });
+  await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('mp3');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save long.mp3');
+  const { length, worst } = await page.evaluate(async (base64) => {
+    const file = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const sound = (await new OfflineAudioContext(1, 1, 44100).decodeAudioData(file.buffer)).getChannelData(0);
+    let worst = 0;
+    for (let i = 4410; i < sound.length - 4410; i++) worst = Math.max(worst, Math.abs(sound[i]! - (12000 / 32768) * Math.sin(i / 20)));
+    return { length: sound.length, worst };
+  }, bytes.toString('base64'));
+  expect(length).toBe(samples);
+  expect(worst).toBeLessThan(0.02);
+});
+
 test('converts video with threads', async ({ page }) => {
   await open(page, 'video', fixture('clip.mp4'));
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
