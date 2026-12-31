@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { algorithmName, algorithms, expectedFor, hashPool, parseChecksums, type Algorithm } from '../lib/checksums';
+  import { algorithmName, algorithms, expectedFor, hashFile, parseChecksums, type Algorithm } from '../lib/checksums';
   import { save, toolFor } from '../lib/files';
   import { receive } from '../lib/handoff.svelte';
   import { formatBytes, formatOptions, t } from '../lib/i18n';
@@ -64,7 +64,7 @@
     item.progress = 0;
     const { signal } = controller;
     try {
-      const result = await hashPool.call('hash', [item.file, names], { signal, onProgress: (value) => (item.progress = value) });
+      const result = await hashFile(item.file, names, { signal, onProgress: (value) => (item.progress = value) });
       Object.assign(item.hashes, result);
     } catch (reason) {
       if (!signal.aborted) item.error = explain(reason);

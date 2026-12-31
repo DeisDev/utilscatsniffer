@@ -1,5 +1,6 @@
 import type { HashWorker } from '../workers/hash.worker';
-import { cores, Pool } from './rpc';
+import { mobile } from './memory';
+import { cores, Pool, type CallOptions } from './rpc';
 
 export const algorithms = [
   { id: 'crc32', name: 'CRC32', digits: 8 },
@@ -21,10 +22,30 @@ export type Algorithm = (typeof algorithms)[number]['id'];
 
 export const algorithmName = (id: string) => algorithms.find((a) => a.id === id)?.name ?? id;
 
-export const hashPool = new Pool<HashWorker>(
+const pool = new Pool<HashWorker>(
   () => new Worker(new URL('../workers/hash.worker.ts', import.meta.url), { type: 'module' }),
   typeof navigator === 'undefined' ? 1 : cores(),
 );
+
+/** Calculates checksums. Big files are read once per algorithm, so each gets its own core. */
+export async function hashFile(file: File, names: string[], { signal, onProgress }: CallOptions): Promise<Record<string, string>> {
+  const native = names.filter((name) => /^sha(1|256|384|512)$/.test(name));
+  const others = names.filter((name) => !native.includes(name));
+  const groups = file.size > 16e6 && !mobile ? [native, ...others.map((name) => [name])].filter((group) => group.length) : [names];
+  const progress = groups.map(() => 0);
+  const results = await Promise.all(
+    groups.map((group, i) =>
+      pool.call('hash', [file, group], {
+        signal,
+        onProgress: (value) => {
+          progress[i] = value;
+          onProgress?.(progress.reduce((sum, part) => sum + part, 0) / groups.length);
+        },
+      }),
+    ),
+  );
+  return Object.assign({}, ...results);
+}
 
 export interface Expected {
   value: string;
