@@ -15,6 +15,10 @@ const FLAC_BLOCK: usize = 4096;
 const FLAC_CHUNK: usize = FLAC_BLOCK * 64;
 /// 20 ms at 48 kHz.
 const OPUS_FRAME: usize = 960;
+/// Packets per chunk when Opus is encoded elsewhere.
+const OPUS_CHUNK: usize = 1000;
+/// Packets an encoder needs until it sounds the same as one that was running all along.
+const OPUS_LEAD: usize = 100;
 const SERIAL: u32 = 0x4341_5453;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,6 +63,10 @@ struct Opus {
     writer: PacketWriter<'static, Vec<u8>>,
     waiting: Vec<f32>,
     position: u64,
+    /// Hands out the samples, so `opus_chunk` can encode them side by side.
+    split: bool,
+    /// Last samples of the chunk before.
+    before: Vec<f32>,
 }
 
 impl Encoder {
@@ -150,6 +158,12 @@ impl Encoder {
             }
             Kind::Opus(opus) => {
                 opus.waiting.extend(interleaved);
+                if opus.split {
+                    // Something always stays back for the last chunk.
+                    let chunk = OPUS_CHUNK * OPUS_FRAME * self.channels;
+                    let ready = opus.waiting.len() > chunk;
+                    return Ok(if ready { opus.hand_out(self.channels, chunk) } else { Vec::new() });
+                }
                 opus.write(self.channels, false, self.frames)?;
                 out = std::mem::take(opus.writer.inner_mut());
             }
@@ -176,6 +190,11 @@ impl Encoder {
                     flac.write(&rest, self.channels, &mut out)?;
                 }
             }
+            Kind::Opus(opus) if opus.split => {
+                opus.pad(self.channels, self.frames);
+                out = opus.hand_out(self.channels, opus.waiting.len());
+                opus.position = 0;
+            }
             Kind::Opus(opus) => {
                 opus.write(self.channels, true, self.frames)?;
                 out = std::mem::take(opus.writer.inner_mut());
@@ -185,9 +204,23 @@ impl Encoder {
     }
 
     pub fn split(&mut self) {
-        if let Kind::Flac(flac) = &mut self.kind {
-            flac.split = true;
+        match &mut self.kind {
+            Kind::Flac(flac) => flac.split = true,
+            Kind::Opus(opus) => opus.split = true,
+            _ => {}
         }
+    }
+
+    /// Puts the next packets of `opus_chunk` into the file, once all samples were handed out.
+    pub fn join(&mut self, packets: &[u8], last: bool) -> Result<Vec<u8>> {
+        let Kind::Opus(opus) = &mut self.kind else { return Err("not an Opus job".into()) };
+        let mut rest = packets;
+        while let [low, high, tail @ ..] = rest {
+            let (packet, after) = tail.split_at(u16::from_le_bytes([*low, *high]) as usize);
+            opus.put(packet.to_vec(), last && after.is_empty(), self.frames)?;
+            rest = after;
+        }
+        Ok(std::mem::take(opus.writer.inner_mut()))
     }
 
     /// Sizes of the smallest and largest frame that `flac_chunk` made.
@@ -349,6 +382,22 @@ pub fn flac_chunk(
     Ok((out, smallest, largest))
 }
 
+/// Encodes samples that a split encoder handed out. Every packet comes after its length.
+pub fn opus_chunk(samples: &[u8], channels: usize, bitrate: u32, lead: bool) -> Result<Vec<u8>> {
+    let samples: Vec<f32> =
+        samples.as_chunks().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect();
+    let mut encoder = OpusEncoder::new(channels, bitrate)?;
+    let mut out = Vec::new();
+    for (i, frame) in samples.chunks_exact(OPUS_FRAME * channels).enumerate() {
+        let packet = encoder.encode(frame, OPUS_FRAME)?;
+        if !lead || i >= OPUS_LEAD {
+            out.extend((packet.len() as u16).to_le_bytes());
+            out.extend(packet);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Default)]
 struct BitWriter {
     out: Vec<u8>,
@@ -411,36 +460,61 @@ impl Opus {
                 .write_packet(packet, SERIAL, PacketWriteEndInfo::EndPage, 0)
                 .map_err(text)?;
         }
-        Ok(Opus { encoder, writer, waiting: Vec::new(), position: 0 })
+        Ok(Opus {
+            encoder,
+            writer,
+            waiting: Vec::new(),
+            position: 0,
+            split: false,
+            before: Vec::new(),
+        })
     }
 
     fn write(&mut self, channels: usize, last: bool, frames: u64) -> Result<()> {
         let size = OPUS_FRAME * channels;
-        // The final page position marks where playback stops, hiding the padding.
-        let end = frames + self.encoder.lookahead as u64;
         if last {
-            let missing = (end - self.position).next_multiple_of(OPUS_FRAME as u64) as usize;
-            self.waiting.resize(missing.max(OPUS_FRAME) * channels, 0.0);
+            self.pad(channels, frames);
         }
         let mut used = 0;
         // One frame stays back so the last packet can be marked as such.
         while self.waiting.len() - used > size || last && self.waiting.len() - used == size {
             let packet = self.encoder.encode(&self.waiting[used..used + size], OPUS_FRAME)?;
             used += size;
-            self.position += OPUS_FRAME as u64;
-            let is_final = last && used == self.waiting.len();
-            let info = if is_final {
-                PacketWriteEndInfo::EndStream
-            } else if self.position.is_multiple_of(48000) {
-                PacketWriteEndInfo::EndPage
-            } else {
-                PacketWriteEndInfo::NormalPacket
-            };
-            let position = if is_final { end } else { self.position };
-            self.writer.write_packet(packet, SERIAL, info, position).map_err(text)?;
+            self.put(packet, last && used == self.waiting.len(), frames)?;
         }
         self.waiting.drain(..used);
         Ok(())
+    }
+
+    /// Fills up the last packet and leaves room for the delay of the encoder.
+    fn pad(&mut self, channels: usize, frames: u64) {
+        let end = frames + self.encoder.lookahead as u64;
+        let missing = (end - self.position).next_multiple_of(OPUS_FRAME as u64) as usize;
+        self.waiting.resize(missing.max(OPUS_FRAME) * channels, 0.0);
+    }
+
+    fn put(&mut self, packet: Vec<u8>, is_final: bool, frames: u64) -> Result<()> {
+        self.position += OPUS_FRAME as u64;
+        let info = if is_final {
+            PacketWriteEndInfo::EndStream
+        } else if self.position.is_multiple_of(48000) {
+            PacketWriteEndInfo::EndPage
+        } else {
+            PacketWriteEndInfo::NormalPacket
+        };
+        // The final page position marks where playback stops, hiding the padding.
+        let end = frames + self.encoder.lookahead as u64;
+        let position = if is_final { end } else { self.position };
+        self.writer.write_packet(packet, SERIAL, info, position).map_err(text)
+    }
+
+    /// Samples for `opus_chunk`, after some of the ones before for a smooth start.
+    fn hand_out(&mut self, channels: usize, count: usize) -> Vec<u8> {
+        let samples: Vec<f32> = self.waiting.drain(..count).collect();
+        self.position += (count / channels) as u64;
+        let out = self.before.iter().chain(&samples).flat_map(|sample| sample.to_le_bytes()).collect();
+        self.before = samples[count.saturating_sub(OPUS_LEAD * OPUS_FRAME * channels)..].to_vec();
+        out
     }
 }
 

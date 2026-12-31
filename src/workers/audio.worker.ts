@@ -67,30 +67,66 @@ function encodeRust(context: Context, blob: Blob, ext: string, format: string, b
   }
 }
 
+/** A helper takes a moment to start, which short sounds do not make up for. */
+const lanesFor = (context: Context, blob: Blob, ext: string) => Math.min(8, context.threads, Math.ceil((rust.probe(source(blob), ext).duration || 600) / 15));
+
+function nextSamples(job: rust.AudioJob): Uint8Array | undefined {
+  let samples = job.step();
+  while (samples && !samples.length) samples = job.step();
+  return samples;
+}
+
 /** Blocks of FLAC do not depend on each other, so several cores share them. */
 async function encodeFlac(context: Context, blob: Blob, ext: string, format: string, settings: rust.Settings): Promise<Encoded> {
-  const { duration } = rust.probe(source(blob), ext);
+  const lanes = lanesFor(context, blob, ext);
   const job = new rust.AudioJob(source(blob), ext, format, 0, settings);
-  job.split();
-  const { rate, channels } = job;
-  const bits = format.endsWith('16') ? 16 : 24;
-  let blocks = 0;
   try {
+    job.split();
+    const { rate, channels } = job;
+    const bits = format.endsWith('16') ? 16 : 24;
+    let blocks = 0;
     const made = await runWhile(
       'flac',
       async () => {
-        let samples = job.step();
-        while (samples && !samples.length) samples = job.step();
+        const samples = nextSamples(job);
         if (!samples) return undefined;
         const first = blocks;
         blocks += samples.length / 4 / channels / 4096;
         return [samples, channels, rate, bits, first];
       },
-      // A helper takes a moment to start, which short sounds do not make up for.
-      { lanes: Math.min(8, context.threads, Math.ceil((duration || 600) / 15)), onDone: () => context.progress(job.progress) },
+      { lanes, onDone: () => context.progress(job.progress) },
     );
-    if (made.length) job.set_frame_sizes(made.reduce((least, part) => Math.min(least, part.smallest), Infinity), made.reduce((most, part) => Math.max(most, part.largest), 0));
+    if (made.length) {
+      const smallest = made.reduce((least, part) => Math.min(least, part.smallest), Infinity);
+      job.set_frame_sizes(smallest, made.reduce((most, part) => Math.max(most, part.largest), 0));
+    }
     return { blob: new Blob([job.header() as Uint8Array<ArrayBuffer>, ...made.map((part) => part.blob)]), rate, channels, clipped: job.clipped };
+  } finally {
+    job.free();
+  }
+}
+
+/** Every helper starts two seconds early, after which its packets fit those of the one before. */
+async function encodeOpus(context: Context, blob: Blob, ext: string, bitrate: number, settings: rust.Settings): Promise<Encoded> {
+  const lanes = lanesFor(context, blob, ext);
+  // Below this rate it switches to a mode for speech, which takes longer to settle.
+  if (lanes < 2 || bitrate < 48) return encodeRust(context, blob, ext, 'opus', bitrate, settings);
+  const job = new rust.AudioJob(source(blob), ext, 'opus', bitrate * 1000, settings);
+  try {
+    job.split();
+    const { rate, channels } = job;
+    let count = 0;
+    const made = await runWhile(
+      'opus',
+      async () => {
+        const samples = nextSamples(job);
+        return samples && [samples, channels, bitrate * 1000, count++ > 0];
+      },
+      { lanes, onDone: () => context.progress(job.progress) },
+    );
+    const parts = new Parts();
+    made.forEach((packets, i) => parts.push(job.join(packets, i === made.length - 1)));
+    return { blob: parts.finish(), rate, channels, clipped: job.clipped };
   } finally {
     job.free();
   }
@@ -165,11 +201,15 @@ const handlers = serve({
     const ext = extension(name);
     const settings = settingsFor(options, range);
     const inC = !format && (options.format === 'mp3' || options.format === 'ogg');
-    const { blob: made, rate, channels, clipped } = inC
-      ? await encodeC(context, blob, ext, options, bitrate, settings)
-      : !format && options.format === 'flac'
-      ? await encodeFlac(context, blob, ext, `flac-${options.depth}`, settings)
-      : encodeRust(context, blob, ext, format || (options.format === 'opus' ? 'opus' : `${options.format}-${options.depth}`), bitrate, settings);
+    const { blob: made, rate, channels, clipped } = await (inC
+      ? encodeC(context, blob, ext, options, bitrate, settings)
+      : format
+        ? encodeRust(context, blob, ext, format, bitrate, settings)
+        : options.format === 'flac'
+          ? encodeFlac(context, blob, ext, `flac-${options.depth}`, settings)
+          : options.format === 'opus'
+            ? encodeOpus(context, blob, ext, bitrate, settings)
+            : encodeRust(context, blob, ext, `${options.format}-${options.depth}`, bitrate, settings));
     return { blob: new Blob([made], { type: format ? 'audio/wav' : audioMime[options.format] }), rate, channels, clipped };
   },
 

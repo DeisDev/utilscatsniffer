@@ -137,3 +137,31 @@ fn split_flac_is_the_same_file() {
     assert_eq!(file[42..], whole[42..]);
     assert_eq!(samples(&file).1, samples(&whole).1);
 }
+
+#[test]
+fn split_opus_has_no_seams() {
+    // Longer than one chunk, with a tail that needs padding.
+    let source = tone(48000 * 24 + 123, 48000);
+    let (_, original) = samples(&source);
+    let whole = convert(&source, "opus", &Settings::new()).0;
+    let open = || Box::new(Cursor::new(source.clone())) as Box<dyn symphonia::core::io::MediaSource>;
+    let mut job = AudioJob::create(&open, "", "opus", 96000, &Settings::new()).unwrap();
+    job.encoder.as_mut().unwrap().split();
+    let mut chunks = Vec::new();
+    while let Some(samples) = job.advance().unwrap() {
+        if !samples.is_empty() {
+            chunks.push(encode::opus_chunk(&samples, 2, 96000, !chunks.is_empty()).unwrap());
+        }
+    }
+    assert_eq!(chunks.len(), 2);
+    let encoder = job.encoder.as_mut().unwrap();
+    let mut file = encoder.join(&chunks[0], false).unwrap();
+    file.extend(encoder.join(&chunks[1], true).unwrap());
+    let (split, whole) = (samples(&file).1, samples(&whole).1);
+    assert_eq!(split[0].len(), original[0].len());
+    let error = |made: &[f32]| -> f32 {
+        let seam = 48000 * 20 - 2400..48000 * 20 + 9600;
+        made[seam.clone()].iter().zip(&original[0][seam]).map(|(a, b)| (a - b).powi(2)).sum()
+    };
+    assert!(error(&split[0]) < error(&whole[0]) * 1.5);
+}

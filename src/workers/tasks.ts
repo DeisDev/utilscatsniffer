@@ -5,6 +5,12 @@ import { encodeStill, type Settings } from './encode';
 import type { shrinkPicture } from './picture';
 import type { compressStrip } from './strips';
 
+async function loadAudio() {
+  const [audio, { default: url }] = await Promise.all([import('../wasm/audio/audio.js'), import('../wasm/audio/audio_bg.wasm?url')]);
+  await audio.default({ module_or_path: url });
+  return audio;
+}
+
 export const tasks = {
   packBlock: async (...args: Parameters<typeof packBlock>) => (await import('./archive-wasm')).packBlock(...args),
 
@@ -18,11 +24,15 @@ export const tasks = {
 
   /** Encodes samples of a split FLAC job. Blobs keep long recordings out of memory. */
   async flac(samples: Uint8Array, channels: number, rate: number, bits: number, first: number) {
-    const { default: init, flac_chunk } = await import('../wasm/audio/audio.js');
-    await init({ module_or_path: (await import('../wasm/audio/audio_bg.wasm?url')).default });
+    const { flac_chunk } = await loadAudio();
     const chunk = flac_chunk(samples, channels, rate, bits, first);
     const { smallest, largest } = chunk;
     return { smallest, largest, blob: new Blob([chunk.into_bytes() as Uint8Array<ArrayBuffer>]) };
+  },
+
+  /** Encodes samples of a split Opus job. */
+  async opus(samples: Uint8Array, channels: number, bitrate: number, lead: boolean): Promise<Uint8Array> {
+    return (await loadAudio()).opus_chunk(samples, channels, bitrate, lead);
   },
 
   compressStrip: async (...args: Parameters<typeof compressStrip>) => (await import('./strips')).compressStrip(...args),

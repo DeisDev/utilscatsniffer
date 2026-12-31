@@ -132,6 +132,17 @@ pub fn flac_chunk(
     Ok(FlacChunk { bytes, smallest, largest })
 }
 
+/// Encodes one piece of a split Opus job. All but the first have a `lead`.
+#[wasm_bindgen]
+pub fn opus_chunk(
+    samples: &[u8],
+    channels: usize,
+    bitrate: u32,
+    lead: bool,
+) -> std::result::Result<Vec<u8>, JsError> {
+    encode::opus_chunk(samples, channels, bitrate, lead).map_err(js)
+}
+
 /// Converts one file in steps, so output never has to fit in memory at once.
 #[wasm_bindgen]
 pub struct AudioJob {
@@ -188,9 +199,18 @@ impl AudioJob {
         self.block.get(index).cloned().unwrap_or_default()
     }
 
-    /// Makes FLAC jobs return plain samples for `flac_chunk`.
+    /// Makes FLAC and Opus jobs return plain samples for `flac_chunk` and `opus_chunk`.
     pub fn split(&mut self) {
         self.encoder.iter_mut().for_each(Encoder::split);
+    }
+
+    /// Bytes of an Opus file for the next packets of a split job.
+    pub fn join(
+        &mut self,
+        packets: &[u8],
+        last: bool,
+    ) -> std::result::Result<Vec<u8>, JsError> {
+        self.encoder.as_mut().map_or(Ok(Vec::new()), |encoder| encoder.join(packets, last)).map_err(js)
     }
 
     pub fn set_frame_sizes(
