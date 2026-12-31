@@ -11,8 +11,8 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
     case 'webp': {
       const { default: encode } = await import('@jsquash/webp/encode.js');
       const settings = lossless
-        ? // Quality means effort for lossless WebP.
-          { lossless: 1, quality: pick(20, 50, 100), method: pick(1, 4, 6), exact: 0 }
+        ? // Quality means effort for lossless WebP. At 100 it takes many times longer to save a percent or two.
+          { lossless: 1, quality: pick(20, 30, 90), method: pick(1, 4, 6), exact: 0 }
         : { quality, method: pick(2, 4, 6), use_sharp_yuv: pick(0, 0, 1), alpha_quality: Math.max(quality, 80) };
       return new Uint8Array(await encode(image, settings));
     }
