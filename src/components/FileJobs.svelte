@@ -417,14 +417,41 @@
     }
   }
 
+  /* Names get a line of their own, because the other columns leave no room for them. */
   @media (max-width: 36rem) {
-    td.number:nth-child(2),
-    th:nth-child(2) {
+    thead,
+    td.number:nth-child(2) {
       display: none;
+    }
+
+    table,
+    tbody {
+      display: block;
+    }
+
+    tr {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+    }
+
+    .name {
+      grid-column: 1 / -1;
+      max-inline-size: none;
+      padding-block-end: 0;
+    }
+
+    .problem td {
+      grid-column: 1 / -1;
+    }
+
+    .number:empty {
+      padding: 0;
     }
 
     .status {
       min-inline-size: 5rem;
+      text-align: start;
     }
   }
 </style>
