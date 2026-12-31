@@ -9,7 +9,7 @@ export interface VideoOptions {
   target: number;
   mayShrink: boolean;
   /** `best` is ffmpeg, `fast` the browser's own encoder. */
-  engine: 'best' | 'fast';
+  engine: 'auto' | 'best' | 'fast';
   effort: 'fast' | 'balanced' | 'small';
   /** Longest height in pixels, 0 keeps the size. */
   height: number;
@@ -27,7 +27,7 @@ export const videoDefaults: VideoOptions = {
   quality: 75,
   target: 10,
   mayShrink: true,
-  engine: 'best',
+  engine: 'auto',
   effort: 'balanced',
   height: 0,
   fps: 0,

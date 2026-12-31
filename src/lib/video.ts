@@ -1,6 +1,8 @@
 import type { Range } from './audio-options';
 import type { MediaDetails } from './ffmpeg';
+import { mobile, trackWork } from './memory';
 import { CodedError } from './rpc';
+import { scratch } from './scratch';
 import { videoHeights, videoMime, type VideoOptions, type VideoResult } from './video-options';
 
 export interface VideoCall {
@@ -84,18 +86,50 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
   const planned = plan(file.size, details, options, range);
   const target = options.target * 1e6;
   if (options.mode === 'copy') {
-    const blob = await withFfmpeg(file, details, options, range, planned, call);
+    const blob = (await remux(file, options, range, call)) ?? (await withFfmpeg(file, details, options, range, planned, call));
     return { blob, format: options.format, width: details.width, height: details.height, fits: true };
   }
-  const run = options.engine === 'fast' ? withBrowser : withFfmpeg;
-  let blob = await run(file, details, options, range, planned, call);
-  if (options.mode === 'size') {
-    for (let tries = 0; blob.size > target && tries < 3; tries++) {
-      planned.videoBitrate = Math.max(10000, Math.floor(planned.videoBitrate * (target / blob.size) * 0.95));
-      blob = await run(file, details, options, range, planned, call);
+  const encode = async (run: typeof withFfmpeg) => {
+    let blob = await run(file, details, options, range, planned, call);
+    if (options.mode === 'size') {
+      for (let tries = 0; blob.size > target && tries < 3; tries++) {
+        planned.videoBitrate = Math.max(10000, Math.floor(planned.videoBitrate * (target / blob.size) * 0.95));
+        blob = await run(file, details, options, range, planned, call);
+      }
+    }
+    return blob;
+  };
+  let blob: Blob | undefined;
+  if (options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
+    try {
+      blob = await encode(withBrowser);
+    } catch (error) {
+      // Not every graphics card or browser reads every video, and only ffmpeg reads them all.
+      if (options.engine === 'fast' || !(error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
     }
   }
+  blob ??= await encode(withFfmpeg);
   return { blob, format: options.format, width: planned.width, height: planned.height, fits: options.mode !== 'size' || blob.size <= target };
+}
+
+/** Whether the browser's encoder is worth its slightly bigger or rougher files. */
+async function prefersBrowser(options: VideoOptions, { width, height, fps, duration, videoBitrate: bitrate }: Plan): Promise<boolean> {
+  if (typeof VideoEncoder === 'undefined') return false;
+  const webm = options.format === 'webm';
+  // Browsers write VP9 several times bigger, so that only makes sense where ffmpeg has a single core.
+  if (webm && !mobile) return false;
+  // Few bits per pixel need the better encoder, except where it would take forever.
+  if (options.mode === 'size' && !mobile && bitrate / (width * height * fps) < 0.05) return false;
+  const pixels = width * height * fps * duration * (options.mode === 'size' ? 2 : 1) * (options.effort === 'small' ? 3 : 1);
+  const perSecond = crossOriginIsolated && !mobile ? (navigator.hardwareConcurrency || 4) * 13e6 : 15e6;
+  if (pixels / perSecond < 15) return false;
+  const { canEncodeVideo, Quality } = await import('mediabunny');
+  return canEncodeVideo(webm ? 'vp9' : 'avc', {
+    width,
+    height,
+    quality: new Quality({ bitrate }),
+    hardwareAcceleration: webm ? 'no-preference' : 'prefer-hardware',
+  });
 }
 
 async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
@@ -117,7 +151,7 @@ async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptio
     const webm = options.format === 'webm';
     const pick = <T>(fast: T, balanced: T, small: T) => ({ fast, balanced, small })[options.effort];
     const codec = webm
-      ? ['-c:v', 'libvpx-vp9', '-row-mt', '1', '-deadline', 'good', '-cpu-used', pick('6', '5', '3')]
+      ? ['-c:v', 'libvpx-vp9', '-row-mt', '1', '-deadline', pick('realtime', 'good', 'good'), '-cpu-used', pick('6', '5', '3')]
       : ['-c:v', 'libx264', '-preset', pick('superfast', 'veryfast', 'medium')];
     const audio = sound.length ? sound : ['-c:a', webm ? 'libopus' : 'aac', '-b:a', String(planned.audioBitrate || 128000), '-ac', '2'];
     const video = [...input, '-map', '0:v:0', '-vf', filters.join(','), ...codec];
@@ -152,52 +186,140 @@ async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptio
   return blob;
 }
 
-async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
-  const media = await import('mediabunny');
-  const { ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Output } = media;
-  const format = { mp4: media.Mp4OutputFormat, mov: media.MovOutputFormat, webm: media.WebMOutputFormat, mkv: media.MkvOutputFormat }[options.format];
-  using input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
-  const target = new BufferTarget();
-  const webm = options.format === 'webm';
-  const codec = webm ? 'vp9' : 'avc';
-  const { width, height, videoBitrate: bitrate } = planned;
-  const onCard = await media.canEncodeVideo(codec, { width, height, bitrate, hardwareAcceleration: 'prefer-hardware' });
-  // Browsers only write AAC at these rates.
-  const aac = [96000, 128000, 160000, 192000];
-  const sound = planned.audioBitrate || 128000;
-  const conversion = await Conversion.init({
-    input,
-    output: new Output({ format: new format(), target }),
-    tracks: 'primary',
-    video: {
-      width,
-      height,
-      fit: 'fill',
-      rotate: options.rotate,
-      frameRate: options.fps ? planned.fps : undefined,
-      codec,
-      bitrate,
-      hardwareAcceleration: onCard ? 'prefer-hardware' : 'no-preference',
-      forceTranscode: true,
+type Media = typeof import('mediabunny');
+
+/** Longer results go to disk, because everything else would sit in memory twice. */
+const inMemory = mobile ? 32e6 : 256e6;
+
+async function outputFor(media: Media, options: VideoOptions, expected: number) {
+  const { BufferTarget, StreamTarget } = media;
+  const disk = expected > inMemory ? await scratch(expected) : undefined;
+  const target = disk ? new StreamTarget(disk.writable, { chunked: true }) : new BufferTarget();
+  // Videos start playing sooner while loading when their index comes first.
+  const index = { fastStart: disk ? 'reserve' : 'in-memory' } as const;
+  const format = {
+    mp4: () => new media.Mp4OutputFormat(index),
+    mov: () => new media.MovOutputFormat(index),
+    webm: () => new media.WebMOutputFormat(),
+    mkv: () => new media.MkvOutputFormat(),
+  }[options.format]();
+  const type = videoMime[options.format];
+  return {
+    output: new media.Output({ format, target }),
+    remove: () => disk?.remove().catch(() => {}),
+    async blob() {
+      return target instanceof BufferTarget ? new Blob([target.buffer!], { type }) : (await disk!.file()).slice(0, undefined, type);
     },
-    audio: options.audio === 'remove' ? { discard: true } : { codec: webm ? 'opus' : 'aac', bitrate: webm ? sound : (aac.find((rate) => rate >= sound) ?? 192000), forceTranscode: true },
-    trim: { start: range.start || undefined, end: range.end || undefined },
-    tags: options.keepMetadata ? undefined : {},
-    showWarnings: false,
-  });
-  const lostTrack = conversion.discardedTracks.some(({ reason }) => reason !== 'discarded_by_user');
-  if (!conversion.isValid || lostTrack) throw new CodedError('fastUnsupported');
+  };
+}
+
+const parallel = mobile ? 1 : 2;
+let running = 0;
+const queue: (() => void)[] = [];
+
+/** Graphics cards only take a few videos at once. */
+async function turn<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= parallel) await new Promise<void>((resolve) => queue.push(resolve));
+  else running++;
+  const finished = trackWork();
+  try {
+    return await work();
+  } finally {
+    finished();
+    const next = queue.shift();
+    if (next) next();
+    else running--;
+  }
+}
+
+async function execute(conversion: import('mediabunny').Conversion, call: VideoCall) {
   conversion.onProgress = (value) => call.onProgress?.(value);
   const abort = () => void conversion.cancel();
   call.signal?.addEventListener('abort', abort, { once: true });
   try {
     await conversion.execute();
-  } catch (error) {
-    call.signal?.throwIfAborted();
-    throw new CodedError('fastUnsupported', String(error));
   } finally {
     call.signal?.removeEventListener('abort', abort);
   }
-  return new Blob([target.buffer!], { type: videoMime[options.format] });
+  call.signal?.throwIfAborted();
 }
 
+/** Moves the streams into another container, or returns nothing when that takes ffmpeg. */
+async function remux(file: File, options: VideoOptions, range: Range, call: VideoCall): Promise<Blob | undefined> {
+  // Only ffmpeg cuts between key frames without encoding.
+  if (range.start) return undefined;
+  const media = await import('mediabunny');
+  const out = await outputFor(media, options, file.size);
+  try {
+    using input = new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(file) });
+    const [video, sound] = [await input.getPrimaryVideoTrack(), await input.getPrimaryAudioTrack()];
+    const videoCodec = await video?.getCodec();
+    const audioCodec = await sound?.getCodec();
+    const { format } = out.output;
+    const keepsSound = sound && options.audio !== 'remove';
+    const fits = videoCodec && format.getSupportedVideoCodecs().includes(videoCodec) && (!keepsSound || (audioCodec && format.getSupportedAudioCodecs().includes(audioCodec)));
+    if (!fits) return void out.remove();
+    const conversion = await media.Conversion.init({
+      input,
+      output: out.output,
+      tracks: 'primary',
+      audio: options.audio === 'remove' ? { discard: true } : undefined,
+      trim: { end: range.end || undefined },
+      tags: options.keepMetadata ? undefined : {},
+      showWarnings: false,
+    });
+    if (!conversion.isValid) return void out.remove();
+    await execute(conversion, call);
+    return await out.blob();
+  } catch {
+    out.remove();
+    call.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
+  return turn(() => encodeInBrowser(file, options, range, planned, call));
+}
+
+async function encodeInBrowser(file: File, options: VideoOptions, range: Range, planned: Plan, call: VideoCall): Promise<Blob> {
+  call.signal?.throwIfAborted();
+  call.onProgress?.(0);
+  const media = await import('mediabunny');
+  const { width, height, videoBitrate: bitrate } = planned;
+  const webm = options.format === 'webm';
+  const codec = webm ? 'vp9' : 'avc';
+  // A fixed quality spends bits where the picture needs them. Cards without it get an average rate.
+  const steady = new media.Quality({ quantizer: Math.round(webm ? 58 - options.quality * 0.3 : 41 - options.quality * 0.23), bitrate });
+  const quality = options.mode === 'size' ? new media.Quality({ bitrate }) : steady;
+  const onCard = await media.canEncodeVideo(codec, { width, height, quality, hardwareAcceleration: 'prefer-hardware' });
+  const hardwareAcceleration = onCard ? 'prefer-hardware' : 'no-preference';
+  // Browsers only write AAC at these rates.
+  const aac = [96000, 128000, 160000, 192000];
+  const sound = planned.audioBitrate || 128000;
+  const out = await outputFor(media, options, ((bitrate + sound) / 8) * planned.duration);
+  try {
+    using input = new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(file) });
+    const conversion = await media.Conversion.init({
+      input,
+      output: out.output,
+      tracks: 'primary',
+      video: { width, height, fit: 'fill', rotate: options.rotate, frameRate: options.fps ? planned.fps : undefined, codec, quality, hardwareAcceleration, forceTranscode: true },
+      audio:
+        options.audio === 'remove'
+          ? { discard: true }
+          : { codec: webm ? 'opus' : 'aac', quality: new media.Quality({ bitrate: webm ? sound : (aac.find((rate) => rate >= sound) ?? 192000) }), forceTranscode: true },
+      trim: { start: range.start || undefined, end: range.end || undefined },
+      tags: options.keepMetadata ? undefined : {},
+      showWarnings: false,
+    });
+    const lostTrack = conversion.discardedTracks.some(({ reason }) => reason !== 'discarded_by_user');
+    if (!conversion.isValid || lostTrack) throw new CodedError('fastUnsupported');
+    await execute(conversion, call);
+    return await out.blob();
+  } catch (error) {
+    out.remove();
+    call.signal?.throwIfAborted();
+    throw error instanceof CodedError ? error : new CodedError('fastUnsupported', String(error));
+  }
+}

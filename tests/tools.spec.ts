@@ -31,7 +31,7 @@ type Upload = string | Awaited<ReturnType<typeof picture>>;
 const choose = (page: Page, ...files: Upload[]) =>
   page.locator('input[type=file]:not([webkitdirectory])').first().setInputFiles(files as string[]);
 
-async function download(page: Page, button: string | RegExp): Promise<{ name: string; path: string; bytes: Buffer }> {
+async function download(page: Page, button: string | RegExp): Promise<{ name: string; path: string; bytes: Buffer<ArrayBuffer> }> {
   const target = page.getByRole('button', { name: button }).first();
   await expect(target).toBeEnabled({ timeout: 60_000 });
   const [saved] = await Promise.all([page.waitForEvent('download'), target.click()]);

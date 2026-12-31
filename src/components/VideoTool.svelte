@@ -27,7 +27,7 @@
   const nameFor = (job: Job<VideoResult, Range>) => rename(job.file.name, job.result?.format ?? o.format);
 </script>
 
-{#if slow && o.engine === 'best' && o.mode !== 'copy'}
+{#if slow && o.engine !== 'fast' && o.mode !== 'copy'}
   <div class="note slow" role="status">
     <Icon name="information" />
     <span>{t('video.slow')}</span>
@@ -82,11 +82,12 @@
           </Goal>
           <div class="field">
             <label for="{id}-engine">{t('video.engine')}</label>
-            <select id="{id}-engine" bind:value={list.options.engine} aria-describedby={o.engine === 'fast' ? `${id}-engine-hint` : undefined}>
+            <select id="{id}-engine" bind:value={list.options.engine} aria-describedby={o.engine === 'best' ? undefined : `${id}-engine-hint`}>
+              <option value="auto">{t('video.engineAuto')}</option>
               <option value="best">{t('video.engineBest')}</option>
               <option value="fast">{t('video.engineFast')}</option>
             </select>
-            {#if o.engine === 'fast'}<span class="hint" id="{id}-engine-hint">{t('video.engineHint')}</span>{/if}
+            {#if o.engine !== 'best'}<span class="hint" id="{id}-engine-hint">{t(o.engine === 'auto' ? 'video.engineAutoHint' : 'video.engineHint')}</span>{/if}
           </div>
         </div>
       </fieldset>
@@ -131,7 +132,7 @@
       <summary>{t('options.advanced')}</summary>
       <div class="fields panel-body">
         {#if o.mode !== 'copy'}
-          {#if o.engine === 'best'}
+          {#if o.engine !== 'fast'}
             <div class="field">
               <label for="{id}-effort">{t('options.effort')}</label>
               <select id="{id}-effort" bind:value={list.options.effort}>
