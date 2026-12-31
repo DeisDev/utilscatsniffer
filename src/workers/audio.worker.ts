@@ -6,6 +6,7 @@ import { extension } from '../lib/files';
 import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
+import { runWhile } from './crew';
 import { Parts } from './parts';
 
 let ready: Promise<unknown> | undefined;
@@ -61,6 +62,35 @@ function encodeRust(context: Context, blob: Blob, ext: string, format: string, b
       context.progress(job.progress);
     }
     return { blob: parts.finish('', job.header()), rate: job.rate, channels: job.channels, clipped: job.clipped };
+  } finally {
+    job.free();
+  }
+}
+
+/** Blocks of FLAC do not depend on each other, so several cores share them. */
+async function encodeFlac(context: Context, blob: Blob, ext: string, format: string, settings: rust.Settings): Promise<Encoded> {
+  const { duration } = rust.probe(source(blob), ext);
+  const job = new rust.AudioJob(source(blob), ext, format, 0, settings);
+  job.split();
+  const { rate, channels } = job;
+  const bits = format.endsWith('16') ? 16 : 24;
+  let blocks = 0;
+  try {
+    const made = await runWhile(
+      'flac',
+      async () => {
+        let samples = job.step();
+        while (samples && !samples.length) samples = job.step();
+        if (!samples) return undefined;
+        const first = blocks;
+        blocks += samples.length / 4 / channels / 4096;
+        return [samples, channels, rate, bits, first];
+      },
+      // A helper takes a moment to start, which short sounds do not make up for.
+      { lanes: Math.min(8, context.threads, Math.ceil((duration || 600) / 15)), onDone: () => context.progress(job.progress) },
+    );
+    if (made.length) job.set_frame_sizes(made.reduce((least, part) => Math.min(least, part.smallest), Infinity), made.reduce((most, part) => Math.max(most, part.largest), 0));
+    return { blob: new Blob([job.header() as Uint8Array<ArrayBuffer>, ...made.map((part) => part.blob)]), rate, channels, clipped: job.clipped };
   } finally {
     job.free();
   }
@@ -137,6 +167,8 @@ const handlers = serve({
     const inC = !format && (options.format === 'mp3' || options.format === 'ogg');
     const { blob: made, rate, channels, clipped } = inC
       ? await encodeC(context, blob, ext, options, bitrate, settings)
+      : !format && options.format === 'flac'
+      ? await encodeFlac(context, blob, ext, `flac-${options.depth}`, settings)
       : encodeRust(context, blob, ext, format || (options.format === 'opus' ? 'opus' : `${options.format}-${options.depth}`), bitrate, settings);
     return { blob: new Blob([made], { type: format ? 'audio/wav' : audioMime[options.format] }), rate, channels, clipped };
   },

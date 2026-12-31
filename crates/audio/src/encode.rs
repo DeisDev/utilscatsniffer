@@ -11,6 +11,8 @@ use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use crate::{Result, opus::OpusEncoder, process::Block, text};
 
 const FLAC_BLOCK: usize = 4096;
+/// Samples per channel handed out at once when FLAC is encoded elsewhere.
+const FLAC_CHUNK: usize = FLAC_BLOCK * 64;
 /// 20 ms at 48 kHz.
 const OPUS_FRAME: usize = 960;
 const SERIAL: u32 = 0x4341_5453;
@@ -48,6 +50,8 @@ struct Flac {
     waiting: Vec<i32>,
     count: usize,
     bits: u32,
+    /// Hands out the samples, so `flac_chunk` can encode them side by side.
+    split: bool,
 }
 
 struct Opus {
@@ -132,6 +136,12 @@ impl Encoder {
                 let bits = flac.bits;
                 let dither = &mut self.dither;
                 flac.waiting.extend(interleaved.into_iter().map(|v| quantize(v, bits, dither)));
+                if flac.split {
+                    let chunk = FLAC_CHUNK * self.channels;
+                    let ready = flac.waiting.len() / chunk * chunk;
+                    let samples: Vec<i32> = flac.waiting.drain(..ready).collect();
+                    return flac.hand_out(&samples);
+                }
                 let full = FLAC_BLOCK * self.channels;
                 while flac.waiting.len() >= full {
                     let block: Vec<i32> = flac.waiting.drain(..full).collect();
@@ -159,6 +169,9 @@ impl Encoder {
             }
             Kind::Flac(flac) => {
                 let rest = std::mem::take(&mut flac.waiting);
+                if flac.split {
+                    return flac.hand_out(&rest);
+                }
                 if !rest.is_empty() {
                     flac.write(&rest, self.channels, &mut out)?;
                 }
@@ -169,6 +182,21 @@ impl Encoder {
             }
         }
         Ok(out)
+    }
+
+    pub fn split(&mut self) {
+        if let Kind::Flac(flac) = &mut self.kind {
+            flac.split = true;
+        }
+    }
+
+    /// Sizes of the smallest and largest frame that `flac_chunk` made.
+    pub fn set_frame_sizes(&mut self, smallest: usize, largest: usize) -> Result<()> {
+        if let Kind::Flac(flac) = &mut self.kind {
+            flac.info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK).map_err(text)?;
+            flac.info.set_frame_sizes(smallest, largest).map_err(text)?;
+        }
+        Ok(())
     }
 
     pub fn header(&self) -> Result<Vec<u8>> {
@@ -240,7 +268,13 @@ impl Flac {
             waiting: Vec::new(),
             count: 0,
             bits,
+            split: false,
         })
+    }
+
+    fn hand_out(&mut self, samples: &[i32]) -> Result<Vec<u8>> {
+        self.context.fill_interleaved(samples).map_err(text)?;
+        Ok(samples.iter().flat_map(|sample| sample.to_le_bytes()).collect())
     }
 
     fn write(&mut self, samples: &[i32], channels: usize, out: &mut Vec<u8>) -> Result<()> {
@@ -289,6 +323,30 @@ impl Flac {
         bits.push(crc as u64, 16);
         bits.out
     }
+}
+
+/// Encodes samples that a split encoder handed out. `first` is the number of
+/// the first block. Returns the frames and the sizes of the smallest and largest.
+pub fn flac_chunk(
+    samples: &[u8],
+    channels: usize,
+    rate: u32,
+    bits: u32,
+    first: usize,
+) -> Result<(Vec<u8>, usize, usize)> {
+    let samples: Vec<i32> =
+        samples.as_chunks().0.iter().map(|bytes| i32::from_le_bytes(*bytes)).collect();
+    let mut flac = Flac::new(rate, channels, bits)?;
+    flac.count = first;
+    let mut out = Vec::new();
+    let (mut smallest, mut largest) = (usize::MAX, 0);
+    for block in samples.chunks(FLAC_BLOCK * channels) {
+        let before = out.len();
+        flac.write(block, channels, &mut out)?;
+        smallest = smallest.min(out.len() - before);
+        largest = largest.max(out.len() - before);
+    }
+    Ok((out, smallest, largest))
 }
 
 #[derive(Default)]

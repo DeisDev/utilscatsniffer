@@ -104,6 +104,34 @@ pub fn analyze(
     })
 }
 
+#[wasm_bindgen]
+pub struct FlacChunk {
+    bytes: Vec<u8>,
+    pub smallest: usize,
+    pub largest: usize,
+}
+
+#[wasm_bindgen]
+impl FlacChunk {
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Encodes one piece of a split FLAC job.
+#[wasm_bindgen]
+pub fn flac_chunk(
+    samples: &[u8],
+    channels: usize,
+    rate: u32,
+    bits: u32,
+    first: usize,
+) -> std::result::Result<FlacChunk, JsError> {
+    let (bytes, smallest, largest) =
+        encode::flac_chunk(samples, channels, rate, bits, first).map_err(js)?;
+    Ok(FlacChunk { bytes, smallest, largest })
+}
+
 /// Converts one file in steps, so output never has to fit in memory at once.
 #[wasm_bindgen]
 pub struct AudioJob {
@@ -158,6 +186,22 @@ impl AudioJob {
     /// Samples of the last step, for encoders that live in JavaScript.
     pub fn channel(&self, index: usize) -> Vec<f32> {
         self.block.get(index).cloned().unwrap_or_default()
+    }
+
+    /// Makes FLAC jobs return plain samples for `flac_chunk`.
+    pub fn split(&mut self) {
+        self.encoder.iter_mut().for_each(Encoder::split);
+    }
+
+    pub fn set_frame_sizes(
+        &mut self,
+        smallest: usize,
+        largest: usize,
+    ) -> std::result::Result<(), JsError> {
+        self.encoder
+            .as_mut()
+            .map_or(Ok(()), |encoder| encoder.set_frame_sizes(smallest, largest))
+            .map_err(js)
     }
 
     /// File header, complete only after the last step.

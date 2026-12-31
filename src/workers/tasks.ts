@@ -15,6 +15,15 @@ export const tasks = {
     return unpack(packed, size) as Uint8Array<ArrayBuffer>;
   },
 
+  /** Encodes samples of a split FLAC job. Blobs keep long recordings out of memory. */
+  async flac(samples: Uint8Array, channels: number, rate: number, bits: number, first: number) {
+    const { default: init, flac_chunk } = await import('../wasm/audio/audio.js');
+    await init({ module_or_path: (await import('../wasm/audio/audio_bg.wasm?url')).default });
+    const chunk = flac_chunk(samples, channels, rate, bits, first);
+    const { smallest, largest } = chunk;
+    return { smallest, largest, blob: new Blob([chunk.into_bytes() as Uint8Array<ArrayBuffer>]) };
+  },
+
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
 
   /** Draws a frame with a palette, or with one of its own when that is empty. */

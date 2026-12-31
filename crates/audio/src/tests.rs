@@ -109,3 +109,31 @@ fn normalizing_reaches_the_target() {
     meter.add(&result).unwrap();
     assert!((meter.loudness() + 23.0).abs() < 0.1);
 }
+
+#[test]
+fn split_flac_is_the_same_file() {
+    let source = tone(4096 * 64 * 2 + 4096 + 7, 44100);
+    let (whole, _) = convert(&source, "flac-s16", &Settings::new());
+    let open =
+        || Box::new(Cursor::new(source.clone())) as Box<dyn symphonia::core::io::MediaSource>;
+    let mut job = AudioJob::create(&open, "", "flac-s16", 0, &Settings::new()).unwrap();
+    job.encoder.as_mut().unwrap().split();
+    let (mut body, mut blocks, mut sizes) = (Vec::new(), 0, (usize::MAX, 0));
+    while let Some(samples) = job.advance().unwrap() {
+        if samples.is_empty() {
+            continue;
+        }
+        let (bytes, smallest, largest) =
+            encode::flac_chunk(&samples, 2, 44100, 16, blocks).unwrap();
+        blocks += samples.len() / 8 / 4096;
+        sizes = (sizes.0.min(smallest), sizes.1.max(largest));
+        body.extend(bytes);
+    }
+    let encoder = job.encoder.as_mut().unwrap();
+    encoder.set_frame_sizes(sizes.0, sizes.1).unwrap();
+    let mut file = encoder.header().unwrap();
+    assert_eq!(file[26..42], whole[26..42], "checksum of the samples");
+    file.extend(body);
+    assert_eq!(file[42..], whole[42..]);
+    assert_eq!(samples(&file).1, samples(&whole).1);
+}
