@@ -45,6 +45,8 @@ interface Plan {
   /** Bits per second. */
   videoBitrate: number;
   audioBitrate: number;
+  /** Aims for the bit rate instead of an even quality. */
+  average: boolean;
 }
 
 const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
@@ -79,7 +81,7 @@ function plan(size: number, details: MediaDetails, options: VideoOptions, range:
   } else {
     videoBitrate = Math.round(frame.width * frame.height * fps * 0.02 * Math.exp((options.quality / 100) * 2.4));
   }
-  return { ...frame, fps, duration, videoBitrate, audioBitrate };
+  return { ...frame, fps, duration, videoBitrate, audioBitrate, average: options.mode === 'size' };
 }
 
 export async function convertVideo(file: File, details: MediaDetails, options: VideoOptions, range: Range, call: VideoCall = {}): Promise<VideoResult> {
@@ -103,6 +105,14 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
   if (options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
     try {
       blob = await encode(withBrowser);
+      // Graphics cards spend far too much on grain. Newer formats than H.264 do need more room here.
+      const newer = details.video !== 'avc' && details.video !== 'h264';
+      const original = file.size * Math.min(1, planned.duration / details.duration) * (newer ? 1.5 : 1);
+      if (!planned.average && blob.size > original) {
+        planned.average = true;
+        planned.videoBitrate = Math.max(20000, Math.floor((original * 0.9 * 8) / planned.duration - planned.audioBitrate));
+        blob = await encode(withBrowser);
+      }
     } catch (error) {
       // Not every graphics card or browser reads every video, and only ffmpeg reads them all.
       if (options.engine === 'fast' || !(error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
@@ -291,7 +301,7 @@ async function encodeInBrowser(file: File, options: VideoOptions, range: Range, 
   const codec = webm ? 'vp9' : 'avc';
   // A fixed quality spends bits where the picture needs them. Cards without it get an average rate.
   const steady = new media.Quality({ quantizer: Math.round(webm ? 58 - options.quality * 0.3 : 41 - options.quality * 0.23), bitrate });
-  const quality = options.mode === 'size' ? new media.Quality({ bitrate }) : steady;
+  const quality = planned.average ? new media.Quality({ bitrate }) : steady;
   const onCard = await media.canEncodeVideo(codec, { width, height, quality, hardwareAcceleration: 'prefer-hardware' });
   const hardwareAcceleration = onCard ? 'prefer-hardware' : 'no-preference';
   // Browsers only write AAC at these rates.
