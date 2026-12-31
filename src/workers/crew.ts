@@ -12,7 +12,7 @@ interface Helper {
 let helpers: Helper[] = [];
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function dismiss() {
+export function dismiss() {
   for (const { worker } of helpers) worker.terminate();
   helpers = [];
 }
@@ -32,6 +32,10 @@ interface CrewOptions<Result> {
   lanes: number;
   /** Set when the first argument is big and the same for many calls. */
   keep?: boolean;
+  /** Set to give one lane a helper too, so its memory can go away. */
+  apart?: boolean;
+  /** Set when only `onDone` needs the results, so they are not held here. */
+  discard?: boolean;
   onDone?: (done: number, result: Result, index: number) => void;
 }
 
@@ -43,17 +47,17 @@ interface CrewOptions<Result> {
 export async function runWhile<K extends TaskName>(
   task: K,
   next: () => Promise<TaskArgs<K> | undefined>,
-  { lanes, keep = false, onDone }: CrewOptions<TaskResult<K>>,
+  { lanes, keep = false, apart = false, discard = false, onDone }: CrewOptions<TaskResult<K>>,
 ): Promise<TaskResult<K>[]> {
   const results: TaskResult<K>[] = [];
   let count = 0;
   let done = 0;
-  if (lanes <= 1) {
+  if (lanes <= 1 && !apart) {
     const run = tasks[task] as (...args: TaskArgs<K>) => Promise<TaskResult<K>>;
     for (let args = await next(); args; args = await next()) {
       const result = await run(...args);
-      results.push(result);
-      onDone?.(++done, result, results.length - 1);
+      if (!discard) results.push(result);
+      onDone?.(++done, result, done - 1);
     }
     return results;
   }
@@ -76,7 +80,7 @@ export async function runWhile<K extends TaskName>(
       helpers.slice(0, lanes).map(async (helper) => {
         for (let job = await take(); job; job = await take()) {
           const result = await ask(helper, task, job.args, keep);
-          results[job.index] = result;
+          if (!discard) results[job.index] = result;
           onDone?.(++done, result, job.index);
         }
       }),

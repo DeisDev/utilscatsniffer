@@ -1,10 +1,10 @@
 /** Runs LibreOffice, which reads and writes the files of nearly every office program. */
 import { CodedError, serve, type Context } from '../lib/rpc';
 import sizes from '../office/sizes.json';
-import { downloadParts } from './download';
+import { streamParts } from './download';
 
 const urls = import.meta.glob<string>('../office/*.bin', { query: '?url', import: 'default', eager: true });
-const parts = Object.keys(sizes);
+const parts = Object.keys(sizes).sort();
 
 interface LibreOffice {
   HEAPU8: Uint8Array;
@@ -23,13 +23,33 @@ let loading: Promise<void> | undefined;
 
 async function start(context: Context) {
   await context.reserve(900e6, 'office');
-  const files = await downloadParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.threads, onProgress: context.progress });
-  const source = new TextDecoder().decode(files.get('script')!);
-  const script = URL.createObjectURL(new Blob([files.get('script')!], { type: 'text/javascript' }));
-  const helper = URL.createObjectURL(new Blob([files.get('helper')!], { type: 'text/javascript' }));
-  const wasm = new Blob(parts.filter((name) => name.startsWith('wasm-')).sort().map((name) => files.get(name)!), { type: 'application/wasm' });
-  const data = files.get('data')!.buffer;
-  files.clear();
+  const files = streamParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.threads, onProgress: context.progress });
+  const take = async (name: string) => {
+    const bytes = await files.get(name)!;
+    files.delete(name);
+    return bytes;
+  };
+  const program = parts.filter((name) => name.startsWith('wasm-'));
+  // Each part goes straight to the compiler, because the whole program would take a lot of memory twice.
+  let last: Uint8Array<ArrayBuffer> | undefined;
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>(
+    {
+      async pull(controller) {
+        // Frees the part before, which would stay until the browser cleans up. Older browsers do that later.
+        last?.buffer.transfer?.(0);
+        last = undefined;
+        const name = program.shift();
+        if (name) controller.enqueue((last = await take(name)));
+        else controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const compiled = WebAssembly.compileStreaming(new Response(body, { headers: { 'Content-Type': 'application/wasm' } }));
+  compiled.catch(() => {});
+  const [code, { buffer: data }] = await Promise.all([take('script'), take('data')]);
+  const source = new TextDecoder().decode(code);
+  const script = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
   // It starts a thread per core for pictures, and all of them have to fit into its pool.
   Object.defineProperty(navigator, 'hardwareConcurrency', { value: Math.min(4, navigator.hardwareConcurrency) });
   const module = await new Promise<LibreOffice>((resolve, reject) => {
@@ -37,12 +57,9 @@ async function start(context: Context) {
       // It grows when a document needs more.
       INITIAL_MEMORY: 256 * 2 ** 20,
       mainScriptUrlOrBlob: script,
-      locateFile: (path: string) => (path.endsWith('.worker.js') ? helper : path),
       getPreloadedPackage: () => data,
       instantiateWasm(imports: WebAssembly.Imports, done: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void) {
-        WebAssembly.compileStreaming(new Response(wasm))
-          .then(async (compiled) => done(await WebAssembly.instantiate(compiled, imports), compiled))
-          .catch(reject);
+        compiled.then(async (module) => done(await WebAssembly.instantiate(module, imports), module)).catch(reject);
         return {};
       },
       print() {},
@@ -96,7 +113,6 @@ function open(module: LibreOffice, bytes: Uint8Array, extension: string, options
       const reason = lastError(module);
       throw new CodedError(/password/i.test(reason) ? 'password' : 'decode', reason);
     }
-    console.log('HEAP', module.HEAPU8.length / 1048576);
     return outputs.map(({ extension: to, filter = '' }, i) => {
       const path = `/tmp/out.${to}`;
       const saved = withText(module, `file://${path}`, (url) =>

@@ -15,7 +15,6 @@ await pack('LibreOffice', 'office', import.meta.url, version, async () => {
   lowerMemory(wasm);
   return [
     ['script', Buffer.from(script)],
-    ['helper', await readFile(at(`${source}wasm/soffice.worker.js`))],
     ['data', data],
     // Several parts unpack at the same time, but many small ones compress worse.
     ...cut('wasm', wasm, 19 * 2 ** 20),
