@@ -673,6 +673,19 @@ progress::-moz-progress-bar {
   .tool-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* Settings come before the preview, so they are not out of reach below it. */
+  .tool-main {
+    display: contents;
+  }
+
+  .tool-options {
+    order: 1;
+  }
+
+  .tool-main > section {
+    order: 2;
+  }
 }
 
 .toolbar {

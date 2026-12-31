@@ -2,11 +2,14 @@
 import { convertAudio } from './audio';
 import { audioDefaults, type AudioOptions, type AudioResult, type Range } from './audio-options';
 import type { MediaDetails } from './ffmpeg';
+import { toolFor } from './files';
 import { convertAnimation, convertImage, videoToAnimation } from './images';
 import { animationDefaults, imageDefaults, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
+import { convertFont, fontDefaults, type FontOptions, type FontResult } from './fonts';
 import { JobList } from './jobs.svelte';
 import { convertOffice } from './office';
 import { officeDefaults, type OfficeFormat, type OfficeKind, type OfficeOptions, type OfficeResult } from './office-options';
+import { convertSubtitles, subtitleDefaults, type SubtitleOptions, type SubtitleResult } from './subtitles';
 import { convertVideo, probeVideo } from './video';
 import { videoDefaults, type VideoOptions, type VideoResult } from './video-options';
 
@@ -31,6 +34,12 @@ const office = (kind: OfficeKind, format: OfficeFormat) =>
 export const documents = office('documents', 'pdf');
 export const slides = office('slides', 'pdf');
 export const sheets = office('sheets', 'xlsx');
+
+export const subtitles = new JobList<SubtitleResult, SubtitleOptions>('subtitles', subtitleDefaults, (job, options, call) =>
+  convertSubtitles(job.file, options, toolFor(job.file) === 'video', call),
+);
+
+export const fonts = new JobList<FontResult, FontOptions>('fonts', fontDefaults, (job, options) => convertFont(job.file, options));
 
 const videoDetails = new WeakMap<File, Promise<MediaDetails>>();
 

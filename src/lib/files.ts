@@ -32,9 +32,9 @@ export function unique(name: string, used: Set<string>): string {
   return candidate;
 }
 
-export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'documents' | 'slides' | 'sheets' | 'archives' | 'checksums';
+export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'documents' | 'slides' | 'sheets' | 'subtitles' | 'fonts' | 'codes' | 'archives' | 'checksums';
 
-const extensions: Record<Tool, string> = {
+const extensions: Partial<Record<Tool, string>> = {
   images: 'png apng jpg jpeg jfif jpe webp avif heic heif jxl svg bmp dib ico tif tiff tga qoi pnm pbm pgm ppm pam hdr exr dds ff',
   gif: 'gif',
   audio: 'mp3 wav wave ogg oga opus flac m4a m4b aac aif aiff aifc caf wma amr ac3 eac3 dts ape wv tta mka mp2 mp1 weba au ra spx alac',
@@ -43,6 +43,8 @@ const extensions: Record<Tool, string> = {
   documents: 'docx docm dotx dotm doc dot odt ott fodt rtf txt text md markdown html htm xhtml epub wps gdoc',
   slides: 'pptx pptm ppsx ppsm potx potm ppt pps pot odp otp fodp gslides',
   sheets: 'xlsx xlsm xltx xltm xlsb xls xlt ods ots fods csv tsv tab json gsheet',
+  subtitles: 'srt vtt ass ssa sbv lrc',
+  fonts: 'ttf otf woff woff2',
   archives: 'zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst lzma cab iso jar apk cbz cbr cpio deb rpm xpi vsix nupkg',
   checksums: 'md5 sha1 sha224 sha256 sha384 sha512 sha3 blake2 b2sum blake3 b3sum xxh64 sfv crc32 sum',
 };
@@ -62,7 +64,7 @@ export function toolFor(file: File): Tool | undefined {
 
 /** Value for a file input's `accept`. */
 export function accept(...tools: Tool[]): string {
-  return tools.flatMap((tool) => extensions[tool].split(' ').map((ext) => `.${ext}`)).join(',');
+  return tools.flatMap((tool) => (extensions[tool]?.split(' ') ?? []).map((ext) => `.${ext}`)).join(',');
 }
 
 /** Files from a drop or paste, including the contents of dropped folders. */

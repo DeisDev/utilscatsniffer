@@ -10,6 +10,9 @@ export const tools: { id: Tool; icon: string }[] = [
   { id: 'documents', icon: 'page_white_word' },
   { id: 'slides', icon: 'page_white_powerpoint' },
   { id: 'sheets', icon: 'page_white_excel' },
+  { id: 'subtitles', icon: 'comments' },
+  { id: 'fonts', icon: 'font' },
+  { id: 'codes', icon: 'shading' },
   { id: 'archives', icon: 'page_white_zip' },
   { id: 'checksums', icon: 'shield' },
 ];

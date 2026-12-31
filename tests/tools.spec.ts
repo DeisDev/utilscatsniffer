@@ -217,6 +217,26 @@ test('converts CSV to Excel and back', async ({ page }) => {
   expect((await download(page, 'Save back.csv')).bytes.toString()).toBe(`\ufeff${csv}`);
 });
 
+test('makes a QR code and reads it', async ({ page }) => {
+  await page.goto('/codes');
+  await expect(page.locator('astro-island[ssr]')).toHaveCount(0);
+  await page.getByLabel('Text or link').fill('https://example.com/ü');
+  const { bytes } = await download(page, 'Save as PNG');
+  await page.getByRole('tab', { name: 'Read' }).click();
+  await choose(page, { name: 'code.png', mimeType: 'image/png', buffer: bytes });
+  await expect(page.locator('.results')).toContainText('https://example.com/ü');
+});
+
+test('converts a font to WOFF2 and back', async ({ page }) => {
+  await open(page, 'fonts', 'public/fonts/w95fa.woff2');
+  const format = page.getByRole('combobox', { name: 'Format' });
+  await format.selectOption('sfnt');
+  const plain = await download(page, /^Save w95fa\.(ttf|otf)$/);
+  await format.selectOption('woff');
+  expect((await download(page, 'Save w95fa.woff')).bytes.subarray(0, 4).toString()).toBe('wOFF');
+  expect(plain.bytes.length).toBeGreaterThan(10_000);
+});
+
 test('opens the right tool from the home page and verifies a checksum', async ({ page }) => {
   await open(page, '', fixture('tone.ogg'));
   await expect(page).toHaveURL('/audio');

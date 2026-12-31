@@ -3,6 +3,7 @@ import { parseGoogle } from '../src/lib/google';
 import { expectedFor, parseChecksums } from '../src/lib/checksums';
 import { Budget, type Holder } from '../src/lib/memory';
 import { parsePages } from '../src/lib/page-ranges';
+import { parseSubtitles, writeSubtitles } from '../src/lib/subtitles';
 import { searchQuality } from '../src/lib/target';
 
 const md5 = 'd41d8cd98f00b204e9800998ecf8427e';
@@ -86,4 +87,16 @@ test('understands links to Google files', () => {
   expect(parseGoogle(`https://docs.google.com/spreadsheets/u/0/d/${id}/edit#gid=0`)).toMatchObject({ tool: 'sheets', extension: 'xlsx' });
   expect(parseGoogle(`https://docs.google.com/document/d/${id}`)?.url).toBe(`https://docs.google.com/document/d/${id}/export?format=docx`);
   expect(parseGoogle('https://example.com/document/d/123')).toBeUndefined();
+});
+
+test('keeps subtitles through every format with times', () => {
+  const cues = [
+    { start: 1.5, end: 3.25, text: 'Hello <i>there</i>' },
+    { start: 3661, end: 3662.4, text: 'Two\nlines, with commas' },
+  ];
+  for (const format of ['srt', 'vtt', 'ass'] as const) expect(parseSubtitles(writeSubtitles(cues, format))).toEqual(cues);
+  expect(parseSubtitles('[00:01.50]One\n[00:03.00]Two')).toEqual([
+    { start: 1.5, end: 3, text: 'One' },
+    { start: 3, end: 8, text: 'Two' },
+  ]);
 });

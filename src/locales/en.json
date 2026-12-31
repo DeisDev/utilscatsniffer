@@ -6,7 +6,7 @@
     "home": "Home",
     "parent": "Back to catsniffer.com",
     "credits": "Credits and licenses",
-    "privacy": "Your files stay on your computer.",
+    "privacy": "Your files stay on your device.",
     "noscript": "These tools run in your browser, so they need JavaScript.",
     "offline": "Tools you’ve used also work offline."
   },
@@ -14,7 +14,7 @@
     "title": "File tools",
     "welcome": "Cat Sniffer's",
     "heading": "Utilities",
-    "description": "Free tools to convert and compress images, GIFs, audio, video, PDFs, Office files and archives. Everything runs in your browser, and your files never leave your computer.",
+    "description": "Free tools to convert and compress images, GIFs, audio, video, PDFs, Office files and archives. Everything runs in your browser, and your files never leave your device.",
     "intro": "Convert, compress and check files without uploading them.",
     "drop": "Drop a file here",
     "dropHint": "I’ll open the right tool for it.",
@@ -73,6 +73,24 @@
       "description": "Convert between Excel, Google Sheets, OpenDocument, CSV, JSON, HTML and Markdown, or make a PDF.",
       "short": "Convert Excel, CSV and Google Sheets"
     },
+    "subtitles": {
+      "name": "Subtitles",
+      "title": "Subtitle converter",
+      "description": "Convert SRT, WebVTT, ASS and other subtitles, fix their timing, or take them out of a video.",
+      "short": "Convert them and fix the timing"
+    },
+    "fonts": {
+      "name": "Fonts",
+      "title": "Font converter",
+      "description": "Convert fonts between TTF, OTF, WOFF and WOFF2.",
+      "short": "Convert TTF, OTF and WOFF2"
+    },
+    "codes": {
+      "name": "QR codes",
+      "title": "QR codes and barcodes",
+      "description": "Make QR codes and barcodes, or read them from a picture or your camera.",
+      "short": "Make and read QR and barcodes"
+    },
     "archives": {
       "name": "Archives",
       "title": "Archive tools",
@@ -91,7 +109,7 @@
     "clear": "Clear list",
     "dropHere": "Drop files here",
     "dropRelease": "Let go to add them",
-    "dropOr": "or paste them, or choose them from your computer",
+    "dropOr": "or paste them, or choose them from your device",
     "choose": "Choose files…",
     "name": "Name",
     "size": "Size",
@@ -140,6 +158,8 @@
     "download": "The converter could not be downloaded. Check your connection and try again.",
     "notIsolated": "The converter isn’t set up yet. Reload the page once and try again.",
     "googlePrivate": "Google won’t hand out this file without signing in. Download it from Google, then add it here, or set sharing to “Anyone with the link”.",
+    "noSubtitles": "No subtitles found. Subtitles that are part of the picture can’t be converted.",
+    "fontCollection": "This file holds several fonts, which can’t be converted here.",
     "noPictures": "There are no pictures in this file.",
     "sameOld": "Only newer files can be made smaller, such as DOCX, PPTX, XLSX and ODT. Convert it to one of those first.",
     "sheetTooBig": "This is bigger than an Excel sheet can be.",
@@ -444,6 +464,91 @@
     "googleDirect": "Download it from Google",
     "reload": "Reload the page once to finish setting up the converter."
   },
+  "subtitles": {
+    "formats": {
+      "srt": "SubRip (SRT)",
+      "vtt": "WebVTT (VTT)",
+      "ass": "Advanced SubStation (ASS)",
+      "sbv": "YouTube (SBV)",
+      "lrc": "Lyrics (LRC)",
+      "txt": "Only the text"
+    },
+    "videoHint": "Add a video to get the subtitles stored in it.",
+    "count": { "one": "{count} line", "other": "{count} lines" },
+    "timing": "Timing",
+    "shift": "Show later by (seconds)",
+    "shiftHint": "Use a minus to show them earlier.",
+    "speed": "Frame rate",
+    "speeds": {
+      "keep": "Don’t change",
+      "filmToPal": "23.976 to 25",
+      "palToFilm": "25 to 23.976",
+      "filmToNtsc": "23.976 to 29.97",
+      "ntscToFilm": "29.97 to 23.976"
+    }
+  },
+  "fonts": {
+    "formats": { "woff2": "WOFF2", "woff": "WOFF", "sfnt": "TTF or OTF" },
+    "hints": {
+      "woff2": "For websites. The smallest, and every current browser reads it.",
+      "woff": "For websites that need to work in very old browsers.",
+      "sfnt": "For installing. The kind of font decides which of the two it becomes."
+    },
+    "sampleLabel": "Sample text",
+    "sample": "The quick brown fox jumps over the lazy dog. 0123456789"
+  },
+  "codes": {
+    "tabMake": "Make",
+    "tabRead": "Read",
+    "text": "Text or link",
+    "wifiName": "Network name",
+    "wifiPassword": "Network password (empty for an open network)",
+    "wifiHidden": "Hidden network",
+    "tooLong": "This is too long for this kind of code.",
+    "rules": {
+      "Code128": "This kind only takes basic letters, digits and signs.",
+      "Code39": "This kind only takes A–Z, digits and - . $ / + % and spaces.",
+      "EAN13": "This kind takes 12 or 13 digits. The last one of 13 has to match the others.",
+      "EAN8": "This kind takes 7 or 8 digits. The last one of 8 has to match the others.",
+      "UPCA": "This kind takes 11 or 12 digits. The last one of 12 has to match the others.",
+      "ITF": "This kind only takes an even number of digits."
+    },
+    "empty": "The code shows up here.",
+    "picture": "Code for {text}",
+    "savePng": "Save as PNG",
+    "saveSvg": "Save as SVG",
+    "copy": "Copy picture",
+    "content": "Content",
+    "contentText": "Text or link",
+    "contentWifi": "Wi-Fi login",
+    "kind": "Kind",
+    "kinds": {
+      "QRCode": "QR code",
+      "DataMatrix": "Data Matrix",
+      "Aztec": "Aztec",
+      "PDF417": "PDF417",
+      "Code128": "Code 128",
+      "Code39": "Code 39",
+      "EAN13": "EAN-13 (products)",
+      "EAN8": "EAN-8 (small products)",
+      "UPCA": "UPC-A (products, US)",
+      "ITF": "ITF (boxes)"
+    },
+    "level": "Still readable when damaged",
+    "levels": { "L": "Up to 7%", "M": "Up to 15%", "Q": "Up to 25%", "H": "Up to 30%" },
+    "size": "Largest width",
+    "pixels": "{count} pixels",
+    "border": "White border",
+    "borderHint": "Scanners need it on dark or busy backgrounds.",
+    "add": "Add pictures…",
+    "drop": "Drop a picture with a code here",
+    "useCamera": "Use camera",
+    "camera": "Camera",
+    "noCamera": "The camera could not be opened. Allow it for this site and try again.",
+    "looking": "Hold the code in front of the camera.",
+    "none": "No code found in {name}.",
+    "open": "Open link"
+  },
   "archives": {
     "tabCreate": "Create",
     "tabExtract": "Open",
@@ -527,6 +632,8 @@
       "word": "Reading Word files as text",
       "markdown": "Reading Markdown",
       "sheets": "Reading and writing spreadsheets",
+      "fonts": "Converting fonts to WOFF2",
+      "codes": "QR codes and barcodes",
       "archiveRead": "Opening archives",
       "archiveWrite": "Writing archives",
       "hashes": "Checksums",
