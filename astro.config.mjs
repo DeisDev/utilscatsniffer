@@ -14,7 +14,7 @@ const serviceWorker = {
         if (name.startsWith('_astro/')) assets.push(`/${name}`);
         if (/^(?!404|index)\w+\.html$/.test(name)) precache.push(`/${name.slice(0, -5)}`);
         // Big converters are stored when a tool first uses them.
-        else if (/\.(js|css|png|svg|woff2|webp)$/.test(name) && size < 100_000) precache.push(`/${name}`);
+        else if (/\.(js|css|png|svg|woff2|webp)$/.test(name) && size < 60_000) precache.push(`/${name}`);
       }
       const code = await readFile(new URL('src/service-worker.js', import.meta.url), 'utf8');
       const lists = `self.PRECACHE = ${JSON.stringify(precache)};\nself.ASSETS = ${JSON.stringify(assets)};\n`;

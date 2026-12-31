@@ -5,7 +5,10 @@ const cacheName = 'files';
 
 // Taking over comes first, because threads only work on pages that pass through here.
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (event) =>
+  // The browser asks for a page while this worker is still starting.
+  event.waitUntil(Promise.all([self.clients.claim(), self.registration.navigationPreload?.enable()])),
+);
 
 // Pages ask for the rest once they have loaded.
 self.addEventListener('message', (event) => {
@@ -34,7 +37,9 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== location.origin) return;
-  event.respondWith(url.pathname.startsWith('/_astro/') ? cacheFirst(request, url) : networkFirst(request, url));
+  if (request.mode === 'navigate') event.respondWith(page(event, url));
+  else if (url.pathname.startsWith('/_astro/')) event.respondWith(cacheFirst(request, url));
+  else event.respondWith(refresh(event, url));
 });
 
 async function cacheFirst(request, { pathname }) {
@@ -46,17 +51,33 @@ async function cacheFirst(request, { pathname }) {
   return response;
 }
 
-async function networkFirst(request, { pathname }) {
+/** The stored copy at once, and a new one for the next time. */
+async function refresh(event, { pathname }) {
   const cache = await caches.open(cacheName);
-  try {
-    const response = isolated(await fetch(request));
-    if (response.ok) await cache.put(pathname, response.clone());
-    return response;
-  } catch (error) {
-    const cached = await cache.match(pathname);
-    if (cached) return cached;
-    throw error;
-  }
+  const cached = await cache.match(pathname);
+  const fresh = fetch(event.request).then(async (response) => {
+    const result = isolated(response);
+    if (result.ok) await cache.put(pathname, result.clone());
+    return result;
+  });
+  if (!cached) return fresh;
+  event.waitUntil(fresh.catch(() => {}));
+  return cached;
+}
+
+/** Pages come from the network, unless it is gone or slow. */
+async function page(event, { pathname }) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(pathname);
+  const fresh = Promise.resolve(event.preloadResponse).then(async (preloaded) => {
+    const result = isolated(preloaded ?? (await fetch(event.request)));
+    if (result.ok) await cache.put(pathname, result.clone());
+    return result;
+  });
+  if (!cached) return fresh;
+  event.waitUntil(fresh.catch(() => {}));
+  const slow = new Promise((resolve) => setTimeout(resolve, 2500, cached));
+  return Promise.race([fresh.catch(() => cached), slow]);
 }
 
 /** Adds the headers that threaded WebAssembly needs. GitHub Pages cannot send them. */

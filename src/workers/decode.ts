@@ -63,8 +63,13 @@ async function native(blob: Blob): Promise<Pixels> {
 }
 
 async function heic(bytes: Uint8Array): Promise<Pixels> {
-  const { default: libheif } = await import('libheif-js/libheif-wasm/libheif-bundle.mjs');
-  const [image] = new (await libheif()).HeifDecoder().decode(bytes);
+  // Every worker has its own script, so the module is kept out of them to be downloaded once.
+  const [{ default: libheif }, { default: url }] = await Promise.all([
+    import('libheif-js/libheif-wasm/libheif.js'),
+    import('libheif-js/libheif-wasm/libheif.wasm?url'),
+  ]);
+  const wasmBinary = await (await fetch(url)).arrayBuffer();
+  const [image] = new (await libheif({ wasmBinary })).HeifDecoder().decode(bytes);
   if (!image) throw new CodedError('decode');
   const [width, height] = [image.get_width(), image.get_height()];
   // iPhone photos use the wider Display P3 colors, named in their embedded profile.

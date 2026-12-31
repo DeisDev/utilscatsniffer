@@ -27,7 +27,7 @@ declare module '@ffmpeg/core-mt/wasm?url' {
   export default url;
 }
 
-declare module 'libheif-js/libheif-wasm/libheif-bundle.mjs' {
+declare module 'libheif-js/libheif-wasm/libheif.js' {
   interface HeifImage {
     get_width(): number;
     get_height(): number;
@@ -36,7 +36,11 @@ declare module 'libheif-js/libheif-wasm/libheif-bundle.mjs' {
   interface LibHeif {
     HeifDecoder: new () => { decode(bytes: Uint8Array): HeifImage[] };
   }
-  export default function (): LibHeif | Promise<LibHeif>;
+  export default function (options: { wasmBinary: ArrayBuffer }): LibHeif | Promise<LibHeif>;
+}
+declare module 'libheif-js/libheif-wasm/libheif.wasm?url' {
+  const url: string;
+  export default url;
 }
 declare module 'wasm-media-encoders/wasm/mp3?url' {
   const url: string;
