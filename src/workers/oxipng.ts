@@ -1,8 +1,9 @@
-import wasmUrl from '@jsquash/oxipng/codec/pkg/squoosh_oxipng_bg.wasm?url';
-import threadedUrl from '@jsquash/oxipng/codec/pkg-parallel/squoosh_oxipng_bg.wasm?url';
+import { setCreateWorker } from '@jsquash/oxipng/threads.js';
 import type { Pixels } from './decode';
 
 type Module = Pick<typeof import('@jsquash/oxipng/codec/pkg/squoosh_oxipng.js'), 'optimise' | 'optimise_raw'>;
+
+setCreateWorker(() => new Worker(new URL('../../node_modules/@jsquash/oxipng/thread-worker.js', import.meta.url), { type: 'module' }));
 
 let single: Promise<Module> | undefined;
 let threaded: Promise<Module> | undefined;
@@ -11,13 +12,13 @@ let threaded: Promise<Module> | undefined;
 function load(threads: number): Promise<Module> {
   if (threads > 1 && crossOriginIsolated) {
     return (threaded ??= import('@jsquash/oxipng/codec/pkg-parallel/squoosh_oxipng.js').then(async (module) => {
-      await module.default(threadedUrl);
+      await module.default();
       await module.initThreadPool(Math.min(threads, 8));
       return module;
     }));
   }
   return (single ??= import('@jsquash/oxipng/codec/pkg/squoosh_oxipng.js').then(async (module) => {
-    await module.default(wasmUrl);
+    await module.default();
     return module;
   }));
 }

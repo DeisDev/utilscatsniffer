@@ -1,5 +1,5 @@
 import type { Context } from '../lib/rpc';
-import { outputSize, viewable, type ResizeOptions } from '../lib/image-options';
+import { outputSize, viewable, type ImageOptions, type ResizeOptions } from '../lib/image-options';
 import { loadFor, sniff } from './decode';
 
 /** What a file's header says, read without decoding any pixels. */
@@ -156,7 +156,7 @@ export async function reserveStill(
   blob: Blob,
   source: Measured,
   format: string,
-  options: { mode: string; lossless: boolean; resize: ResizeOptions; rotate: number; flip: boolean },
+  options: Pick<ImageOptions, 'mode' | 'lossless' | 'effort' | 'resize' | 'rotate' | 'flip'>,
 ): Promise<number> {
   const from = pixels(source.width, source.height);
   const to = pixels(...outputSize(source.width, source.height, options.resize));
@@ -167,10 +167,11 @@ export async function reserveStill(
   if (source.format === 'jxl') bytes += from * 12;
   else if (!native.includes(source.format) && format !== 'png') bytes += from * 8;
   if (to !== from || options.rotate || options.flip) bytes += to * 8;
-  const once = to * ((options.lossless && encodingLossless[format]) || encoding[format] || 19);
+  const threaded = format === 'jxl' ? (await import('./jxl')).threadedCost(to, options, context.threads) : undefined;
+  const once = to * (threaded ?? ((options.lossless && encodingLossless[format]) || encoding[format] || 19));
   const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.2e9;
-  // A size search tries several qualities at the same time. AVIF spreads each one over the cores instead.
-  const lanes = options.mode === 'size' && format !== 'avif' ? Math.max(1, Math.min(6, context.threads, Math.floor(room / once))) : 1;
+  // A size search tries several qualities at the same time. Encoders with threads spread each one over the cores instead.
+  const lanes = options.mode === 'size' && format !== 'avif' && !threaded ? Math.max(1, Math.min(6, context.threads, Math.floor(room / once))) : 1;
   bytes += once * lanes;
   // Previews are PNG copies, and a JPEG XL result is decoded for its own.
   if (!shown(source.format)) bytes += from * 10;

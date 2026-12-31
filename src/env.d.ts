@@ -59,8 +59,3 @@ declare module '*/icodec/dist/jxl-enc.js' {
     encode(data: Uint8ClampedArray, width: number, height: number, options: object): Uint8Array | string;
   }>;
 }
-declare module '*/icodec/dist/jxl-dec.js' {
-  export default function (options: { locateFile(): string }): Promise<{
-    decode(data: Uint8Array): ImageData | string;
-  }>;
-}

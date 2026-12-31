@@ -39,7 +39,7 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
     }
     case 'jxl': {
       const { encodeJxl } = await import('./jxl');
-      return encodeJxl(image, { quality, lossless, effort: pick(3, 5, 7) });
+      return encodeJxl(image, options, threads);
     }
     case 'png': {
       if (lossless) return optimizePng(image, effort, threads);
