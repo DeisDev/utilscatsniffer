@@ -66,6 +66,13 @@ function sizeOf(bytes: Uint8Array, at: number): number {
   return Math.floor(((full ? 144 : 72) * bitrate) / rate) + ((bytes[at + 2]! >> 1) & 1);
 }
 
+/** The rate LAME picks for these settings, which is lower than the given one for small files. */
+export async function mp3Rate(sampleRate: number, channels: number, settings: Mp3Settings): Promise<number> {
+  const encoder = await createEncoder('audio/mpeg', url);
+  encoder.configure({ sampleRate, channels: channels as 1 | 2, ...settings } as never);
+  return rateOf(encodeAll(encoder, Array.from({ length: channels }, () => new Float32Array(4608))), 0);
+}
+
 export function encodeAll(encoder: WasmMediaEncoder<'audio/mpeg' | 'audio/ogg'>, samples: Float32Array[]): Uint8Array<ArrayBuffer> {
   const pieces: Uint8Array[] = [];
   for (let at = 0; at < samples[0]!.length; at += 65536) pieces.push(encoder.encode(samples.map((channel) => channel.subarray(at, at + 65536)) as never).slice());
@@ -84,7 +91,7 @@ export async function encodeMp3(samples: Float32Array[], sampleRate: number, set
   const encoder = await createEncoder('audio/mpeg', url);
   encoder.configure({ sampleRate, channels: samples.length as 1 | 2, ...settings } as never);
   const bytes = encodeAll(encoder, samples);
-  // LAME lowers the rate for small files, and then frames do not match the samples given.
+  // Frames would not match the samples given.
   if (rateOf(bytes, 0) !== sampleRate) throw new Error('other rate');
   // All sound in a row, without the headers in between.
   const sound = new Uint8Array(bytes.length);

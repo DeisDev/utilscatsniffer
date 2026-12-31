@@ -7,7 +7,7 @@ import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
 import { runWhile } from './crew';
-import { frameLength, joinMp3, Mp3Header, type Mp3Settings } from './mp3';
+import { frameLength, joinMp3, Mp3Header, mp3Rate, type Mp3Settings } from './mp3';
 import { OggJoin } from './ogg';
 import { Parts } from './parts';
 
@@ -262,9 +262,17 @@ async function encodeC(context: Context, blob: Blob, ext: string, options: Audio
       // Mono needs roughly half the bits for the same quality level.
       quality = { vbrQuality: vorbisQuality(job.channels === 1 ? bitrate * 1.8 : bitrate) };
     }
+    if (mp3) {
+      // Pieces only fit together at the rate LAME writes, and the Rust resampler is better than its own.
+      const rate = await mp3Rate(job.rate, job.channels, quality as Mp3Settings);
+      if (rate !== job.rate) {
+        settings.rate = rate;
+        return await encodeC(context, blob, ext, options, bitrate, settings, split);
+      }
+    }
     if (lanes > 1) {
       const whole = await (mp3 ? encodeMp3(context, lanes, job, quality) : encodeOgg(context, lanes, job, quality.vbrQuality!)).catch(() => undefined);
-      // Some low bit rates of MP3, and rarely a sound in OGG, only work in one go.
+      // Rarely pieces do not fit together, and then it only works in one go.
       if (!whole) return await encodeC(context, blob, ext, options, bitrate, settings, false);
       return { blob: whole, rate: job.rate, channels: job.channels, clipped: job.clipped };
     }
