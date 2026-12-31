@@ -1,6 +1,6 @@
 import type { Context } from '../lib/rpc';
 import { outputSize, viewable, type ResizeOptions } from '../lib/image-options';
-import { loadRust, sniff } from './decode';
+import { loadFor, sniff } from './decode';
 
 /** What a file's header says, read without decoding any pixels. */
 export interface Measured {
@@ -65,7 +65,7 @@ function commonSize(bytes: Uint8Array, format: string): [number, number] | undef
 
 /** Damaged files count as empty. Decoding them reports the error. */
 const rustSize = async (bytes: Uint8Array, format: string): Promise<[number, number]> => {
-  const rust = await loadRust();
+  const rust = await loadFor(format);
   try {
     const [width, height] = rust.dimensions(bytes, format);
     return [width!, height!];

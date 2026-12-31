@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 fast_image_resize = "6.2.0"
 gif = "0.14.2"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "tga", "qoi", "pnm", "dds", "hdr", "exr", "ff"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 imagequant = { version = "4.4.1", default-features = false }
 img-parts = "0.4.2"
 js-sys = "0.3.108"

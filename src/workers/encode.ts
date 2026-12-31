@@ -1,5 +1,5 @@
 import type { ImageOptions } from '../lib/image-options';
-import { bytesOf, loadRust, type Pixels } from './decode';
+import { bytesOf, loadFor, loadRust, type Pixels } from './decode';
 
 export type Settings = Pick<ImageOptions, 'quality' | 'lossless' | 'effort' | 'colors' | 'dither' | 'background'>;
 
@@ -62,7 +62,7 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
       }
     }
     default: {
-      const rust = await loadRust();
+      const rust = await loadFor(format);
       return rust.encode(bytesOf(image), image.width, image.height, format);
     }
   }

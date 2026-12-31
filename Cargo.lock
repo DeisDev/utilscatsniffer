@@ -2100,6 +2100,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "utils-rare"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "utils-sheets"
 version = "0.1.0"
 dependencies = [

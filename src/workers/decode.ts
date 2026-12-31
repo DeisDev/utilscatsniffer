@@ -9,6 +9,17 @@ export const loadRust = async () => {
   return rust;
 };
 
+const common = ['png', 'jpeg', 'gif', 'webp', 'bmp', 'ico'];
+let rareReady: Promise<unknown> | undefined;
+
+/** The module that reads and writes a format. The one for rare formats is only downloaded for them. */
+export async function loadFor(format: string) {
+  if (common.includes(format)) return loadRust();
+  const rare = await import('../wasm/rare/rare.js');
+  await (rareReady ??= import('../wasm/rare/rare_bg.wasm?url').then(({ default: url }) => rare.default({ module_or_path: url })));
+  return rare;
+}
+
 export type Pixels = ImageData;
 
 export const pixels = (data: Uint8Array, width: number, height: number): Pixels =>
@@ -28,6 +39,11 @@ export function sniff(bytes: Uint8Array, name: string): string {
   if (text.startsWith('\x00\x00\x01\x00')) return 'ico';
   if (text.startsWith('II*\0') || text.startsWith('MM\0*')) return 'tiff';
   if (text.startsWith('qoif')) return 'qoi';
+  if (text.startsWith('DDS ')) return 'dds';
+  if (text.startsWith('v/1\x01')) return 'exr';
+  if (text.startsWith('#?RADIANCE') || text.startsWith('#?RGBE')) return 'hdr';
+  if (text.startsWith('farbfeld')) return 'ff';
+  if (/^P[1-7]\s/.test(text)) return 'pnm';
   if (text.startsWith('\xFF\x0A') || text.slice(4, 8) === 'JXL ') return 'jxl';
   if (text.slice(4, 8) === 'ftyp') return /avi[fs]/.test(text) ? 'avif' : 'heic';
   const ext = extension(name);
@@ -111,8 +127,15 @@ export async function decodeStill(blob: Blob, name: string, known?: Uint8Array):
         if (result) return result;
       }
     }
-    const rust = await loadRust();
-    const raster = rust.decode(bytes, format);
+    const rust = await loadFor(format);
+    let raster;
+    try {
+      raster = rust.decode(bytes, format);
+    } catch (error) {
+      // Icons may hold PNGs without transparency, which only browsers accept.
+      if (format === 'ico') return await native(blob);
+      throw error;
+    }
     const { width, height } = raster;
     return pixels(raster.into_data(), width, height);
   } catch (error) {
