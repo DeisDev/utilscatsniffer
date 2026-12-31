@@ -31,6 +31,8 @@
   --gap: .75rem;
   /* Height for lists and previews that leaves the page header in view. */
   --view: clamp(20rem, 100vh - 21rem, 64rem);
+  /* Height of an empty list. */
+  --drop: var(--view);
   background: #008080;
   color: var(--ink);
   font-family: var(--ui);
@@ -42,6 +44,13 @@
   :root {
     --control: 2rem;
     --gap: 1rem;
+  }
+}
+
+/* Leaves the settings in reach under an empty list. */
+@media (max-width: 56rem) {
+  :root {
+    --drop: 14rem;
   }
 }
 
@@ -163,20 +172,87 @@ a:hover {
 }
 
 .site-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .25rem;
   padding: .375rem;
   border-block-end: 1px solid var(--line);
 }
 
+.site-nav button {
+  anchor-name: --menu;
+  inline-size: 100%;
+  font-weight: bold;
+}
+
+.site-nav ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: .25rem;
+}
+
+/* On small screens the menu opens over the page. */
+@media (max-width: 56rem) {
+  .site-nav ul[popover] {
+    position: fixed;
+    inset: 6rem .75rem auto;
+    inset-block-start: anchor(--menu bottom);
+    inline-size: auto;
+    max-block-size: calc(100dvh - 7rem);
+    margin: 0;
+    padding: 6px;
+    border: 0;
+    overflow: auto;
+    background: var(--silver);
+    color: black;
+    box-shadow: var(--raised), 2px 2px #0006;
+  }
+
+  @supports selector(:popover-open) {
+    .site-nav ul:not(:popover-open) {
+      display: none;
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    .site-nav button {
+      display: none;
+    }
+
+    .site-nav ul[popover] {
+      position: static;
+      box-shadow: none;
+    }
+  }
+}
+
+@media (min-width: 56.01rem) {
+  .site-nav button {
+    display: none;
+  }
+
+  .site-nav ul {
+    position: static;
+    grid-template-columns: repeat(7, 1fr);
+    inline-size: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    background: none;
+  }
+}
+
+@media (min-width: 100rem) {
+  .site-nav ul {
+    grid-template-columns: repeat(14, auto);
+  }
+}
+
 .site-nav a {
   display: flex;
-  flex: auto;
   align-items: center;
   justify-content: center;
   gap: .375rem;
-  min-block-size: 2.125rem;
+  block-size: 100%;
+  min-block-size: max(2.125rem, var(--control));
   padding: .3rem .5rem;
   color: black;
   background: var(--silver);
@@ -675,7 +751,7 @@ progress::-moz-progress-bar {
   }
 
   /* Settings come before the preview, so they are not out of reach below it. */
-  .tool-main {
+  .tool-grid > .tool-main {
     display: contents;
   }
 
@@ -683,7 +759,7 @@ progress::-moz-progress-bar {
     order: 1;
   }
 
-  .tool-main > section {
+  .tool-grid > .tool-main > section {
     order: 2;
   }
 }

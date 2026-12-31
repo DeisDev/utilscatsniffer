@@ -249,3 +249,14 @@ test('opens the right tool from the home page and verifies a checksum', async ({
   await choose(page, fixture('tone.ogg'));
   await expect(page.locator('.results')).toContainText('tone.ogg is identical to the original.');
 });
+
+test('remembers archive settings but not the password', async ({ page }) => {
+  await open(page, 'archives');
+  await page.getByLabel('Password (optional)').fill('cat');
+  await page.getByLabel('Format', { exact: true }).selectOption('7z');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('archive'))).toContain('7z');
+  expect(await page.evaluate(() => localStorage.getItem('archive'))).not.toContain('cat');
+  await page.reload();
+  await expect(page.getByLabel('Format', { exact: true })).toHaveValue('7z');
+  await expect(page.getByLabel('Password (optional)')).toHaveValue('');
+});

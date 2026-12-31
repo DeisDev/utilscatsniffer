@@ -7,6 +7,7 @@
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
   import { canvasBlob, drawPage, openPdf, pdfPool } from '../lib/pdf';
+  import { remember } from '../lib/remember.svelte';
   import { CodedError } from '../lib/rpc';
   import FileDrop from './FileDrop.svelte';
   import Icon from './Icon.svelte';
@@ -22,6 +23,7 @@
   const id = $props.id();
   let pages = $state<Page[]>([]);
   let options = $state<BuildOptions>({ paper: 'fit', margin: 0, password: '' });
+  remember('pdf-arrange', () => options, (saved) => Object.assign(options, saved));
   let progress = $state<number>();
   let error = $state('');
   let saved = $state('');

@@ -52,7 +52,7 @@
     justify-items: center;
     gap: .5rem;
     inline-size: 100%;
-    min-block-size: calc(var(--view) - 3rem);
+    min-block-size: min(var(--drop), var(--view) - 3rem);
     padding: 1rem;
     background: var(--paper);
     box-shadow: var(--sunken);

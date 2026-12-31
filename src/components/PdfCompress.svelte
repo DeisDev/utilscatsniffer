@@ -4,6 +4,7 @@
   import { formatBytes, formatChange, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
   import { pdfPool } from '../lib/pdf';
+  import { remember } from '../lib/remember.svelte';
   import { CodedError } from '../lib/rpc';
   import type { CompressOptions } from '../workers/pdf.worker';
   import FileDrop from './FileDrop.svelte';
@@ -23,6 +24,7 @@
   const id = $props.id();
   let items = $state<Item[]>([]);
   let options = $state<CompressOptions>({ mode: 'quality', quality: 70, target: 5, dpi: 150 });
+  remember('pdf-compress', () => options, (saved) => Object.assign(options, saved));
   let dialog: PasswordDialog;
   let controller = new AbortController();
   let next = 0;

@@ -43,12 +43,17 @@ const pages = [
     <div class="site-shell">
       <header class="masthead"><a href="/">{t('site.name')}</a></header>
       <nav class="site-nav" aria-label={t('site.navigation')}>
-        {pages.map(({ href, icon, name }) => (
-          <a href={href} aria-current={href === path ? 'page' : undefined}>
-            <img class="icon" src={`/silk/${icon}.png`} width="16" height="16" alt="" />
-            {name}
-          </a>
-        ))}
+        <button type="button" popovertarget="site-menu">{t('site.menu')}</button>
+        <ul id="site-menu" popover>
+          {pages.map(({ href, icon, name }) => (
+            <li>
+              <a href={href} aria-current={href === path ? 'page' : undefined}>
+                <img class="icon" src={`/silk/${icon}.png`} width="16" height="16" alt="" />
+                {name}
+              </a>
+            </li>
+          ))}
+        </ul>
       </nav>
       <main id="main" tabindex="-1">
         <noscript><p class="note">{t('site.noscript')}</p></noscript>

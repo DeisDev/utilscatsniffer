@@ -5,6 +5,7 @@
   import { picturesToAnimation } from '../lib/images';
   import { animationDefaults, type ImageResult } from '../lib/image-options';
   import { explain } from '../lib/jobs.svelte';
+  import { remember } from '../lib/remember.svelte';
   import AnimationFields from './AnimationFields.svelte';
   import Icon from './Icon.svelte';
   import Slider from './Slider.svelte';
@@ -17,6 +18,10 @@
   let pictures = $state<Picture[]>([]);
   let options = $state(structuredClone(animationDefaults));
   let seconds = $state(0.5);
+  remember('gif-pictures', () => ({ ...options, seconds }), ({ seconds: saved = seconds, ...rest }) => {
+    Object.assign(options, rest);
+    seconds = saved;
+  });
   let progress = $state<number>();
   let error = $state('');
   let result = $state.raw<ImageResult>();

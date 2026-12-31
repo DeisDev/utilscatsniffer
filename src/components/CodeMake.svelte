@@ -2,6 +2,7 @@
   import { codeKinds, makeCode, wifiText, type CodeOptions } from '../lib/codes';
   import { save } from '../lib/files';
   import { t } from '../lib/i18n';
+  import { remember } from '../lib/remember.svelte';
   import Icon from './Icon.svelte';
 
   const id = $props.id();
@@ -9,6 +10,7 @@
   let text = $state('');
   let wifi = $state({ name: '', password: '', hidden: false });
   let options = $state<CodeOptions>({ kind: 'QRCode', level: 'M', border: true, size: 1000 });
+  remember('code', () => options, (saved) => Object.assign(options, saved));
   let made = $state.raw<Awaited<ReturnType<typeof makeCode>>>();
   let failed = $state(false);
   let copied = $state(false);

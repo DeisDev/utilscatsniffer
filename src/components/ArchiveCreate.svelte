@@ -4,6 +4,7 @@
   import { pathOf, save, unique } from '../lib/files';
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
+  import { remember } from '../lib/remember.svelte';
   import type { ArchiveOptions } from '../workers/archive.worker';
   import FileDrop from './FileDrop.svelte';
   import Icon from './Icon.svelte';
@@ -12,6 +13,7 @@
   const id = $props.id();
   let files = $state.raw<{ path: string; file: File }[]>([]);
   let options = $state<ArchiveOptions>({ format: 'zip', level: 6, password: '' });
+  remember('archive', () => options, (saved) => Object.assign(options, saved));
   let name = $state('');
   let progress = $state<number>();
   let error = $state('');

@@ -1,5 +1,6 @@
 import { has, t } from './i18n';
 import { CodedError } from './rpc';
+import { read, write } from './remember.svelte';
 
 export interface JobCall {
   signal: AbortSignal;
@@ -59,17 +60,11 @@ export class JobList<R extends { blob: Blob }, O extends object, E = undefined> 
   restore() {
     if (this.#restored) return;
     this.#restored = true;
-    try {
-      const saved = JSON.parse(localStorage.getItem(this.storageKey) ?? '{}');
-      this.options = { ...structuredClone(this.defaults), ...saved };
-    } catch {
-      localStorage.removeItem(this.storageKey);
-    }
+    this.options = { ...structuredClone(this.defaults), ...read<object>(this.storageKey) };
   }
 
-  /** Passwords are never written down. */
   remember() {
-    localStorage.setItem(this.storageKey, JSON.stringify(this.options, (name, value) => (name === 'password' ? undefined : value)));
+    write(this.storageKey, this.options);
   }
 
   reset() {

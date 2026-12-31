@@ -2,6 +2,7 @@
   "site": {
     "name": "Cat Sniffer's Utilities",
     "skip": "Skip to content",
+    "menu": "Menu",
     "navigation": "Tools",
     "home": "Home",
     "parent": "Back to catsniffer.com",

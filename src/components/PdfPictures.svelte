@@ -7,6 +7,7 @@
   import { explain } from '../lib/jobs.svelte';
   import { parsePages } from '../lib/page-ranges';
   import { canvasBlob, drawPage, openPdf } from '../lib/pdf';
+  import { remember } from '../lib/remember.svelte';
   import { CodedError } from '../lib/rpc';
   import FileDrop from './FileDrop.svelte';
   import Icon from './Icon.svelte';
@@ -19,6 +20,7 @@
   let format = $state<'png' | 'jpeg' | 'webp'>('png');
   let dpi = $state(150);
   let quality = $state(90);
+  remember('pdf-pictures', () => ({ format, dpi, quality }), (saved) => ({ format = format, dpi = dpi, quality = quality } = saved));
   let which = $state('');
   let progress = $state<number>();
   let error = $state('');

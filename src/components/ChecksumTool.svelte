@@ -6,6 +6,7 @@
   import { receive } from '../lib/handoff.svelte';
   import { formatBytes, formatOptions, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
+  import { remember } from '../lib/remember.svelte';
   import FileDrop from './FileDrop.svelte';
   import Icon from './Icon.svelte';
   import Tabs from './Tabs.svelte';
@@ -25,6 +26,13 @@
   let items = $state<Item[]>([]);
   let chosen = new SvelteSet<Algorithm>(['md5', 'sha1', 'sha256']);
   let uppercase = $state(false);
+  remember('checksums', () => ({ chosen: [...chosen], uppercase }), (saved) => {
+    if (saved.chosen) {
+      chosen.clear();
+      saved.chosen.forEach((name) => chosen.add(name));
+    }
+    uppercase = saved.uppercase ?? uppercase;
+  });
   let expectedText = $state('');
   let copied = $state('');
   let controller = new AbortController();
