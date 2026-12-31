@@ -3,6 +3,7 @@ import type { packBlock } from './archive-wasm';
 import { loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
 import type { encodeMp3 } from './mp3';
+import type { encodeOgg } from './ogg';
 import type { shrinkPicture } from './picture';
 import type { compressStrip } from './strips';
 
@@ -37,6 +38,8 @@ export const tasks = {
   },
 
   encodeMp3: async (...args: Parameters<typeof encodeMp3>) => (await import('./mp3')).encodeMp3(...args),
+
+  encodeOgg: async (...args: Parameters<typeof encodeOgg>) => (await import('./ogg')).encodeOgg(...args),
 
   compressStrip: async (...args: Parameters<typeof compressStrip>) => (await import('./strips')).compressStrip(...args),
 

@@ -1,4 +1,4 @@
-import { createEncoder } from 'wasm-media-encoders';
+import { createEncoder, type WasmMediaEncoder } from 'wasm-media-encoders';
 import url from 'wasm-media-encoders/wasm/mp3?url';
 
 /** Samples in a frame. */
@@ -66,10 +66,7 @@ function sizeOf(bytes: Uint8Array, at: number): number {
   return Math.floor(((full ? 144 : 72) * bitrate) / rate) + ((bytes[at + 2]! >> 1) & 1);
 }
 
-/** Encodes a piece and returns `keep` of its frames after leaving out `lead`. */
-export async function encodeMp3(samples: Float32Array[], sampleRate: number, settings: Mp3Settings, lead: number, keep: number): Promise<Uint8Array<ArrayBuffer>> {
-  const encoder = await createEncoder('audio/mpeg', url);
-  encoder.configure({ sampleRate, channels: samples.length as 1 | 2, ...settings } as never);
+export function encodeAll(encoder: WasmMediaEncoder<'audio/mpeg' | 'audio/ogg'>, samples: Float32Array[]): Uint8Array<ArrayBuffer> {
   const pieces: Uint8Array[] = [];
   for (let at = 0; at < samples[0]!.length; at += 65536) pieces.push(encoder.encode(samples.map((channel) => channel.subarray(at, at + 65536)) as never).slice());
   pieces.push(encoder.finalize().slice());
@@ -79,6 +76,14 @@ export async function encodeMp3(samples: Float32Array[], sampleRate: number, set
     bytes.set(piece, end);
     end += piece.length;
   }
+  return bytes;
+}
+
+/** Encodes a piece and returns `keep` of its frames after leaving out `lead`. */
+export async function encodeMp3(samples: Float32Array[], sampleRate: number, settings: Mp3Settings, lead: number, keep: number): Promise<Uint8Array<ArrayBuffer>> {
+  const encoder = await createEncoder('audio/mpeg', url);
+  encoder.configure({ sampleRate, channels: samples.length as 1 | 2, ...settings } as never);
+  const bytes = encodeAll(encoder, samples);
   // LAME lowers the rate for small files, and then frames do not match the samples given.
   if (rateOf(bytes, 0) !== sampleRate) throw new Error('other rate');
   // All sound in a row, without the headers in between.
