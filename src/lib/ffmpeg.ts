@@ -1,8 +1,8 @@
 import { FFFSType, FFmpeg } from '@ffmpeg/ffmpeg';
 import singleCore from '@ffmpeg/core?url';
-import singleWasm from '@ffmpeg/core/wasm?url';
 import threadedCore from '@ffmpeg/core-mt?url';
-import threadedWasm from '@ffmpeg/core-mt/wasm?url';
+import sizes from '../ffmpeg/sizes.json';
+import { downloadParts } from '../workers/download';
 import { budget, mobile, trackWork, type Holder } from './memory';
 import { CodedError } from './rpc';
 
@@ -23,7 +23,11 @@ export interface Run {
   onLoading?: (loading: boolean) => void;
 }
 
+const urls = import.meta.glob<string>('../ffmpeg/*.bin', { query: '?url', import: 'default', eager: true });
+
 let instance: FFmpeg | undefined;
+/** Address of the unpacked module, which every restart needs again. */
+let wasm: Promise<string> | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 
 const holder: Holder = { held: 0, busy: false, evict: unload };
@@ -43,6 +47,15 @@ async function reserve(bytes: number) {
   if (grant === 'denied') throw new CodedError('tooLarge');
 }
 
+function unpacked(core: 'single' | 'threaded'): Promise<string> {
+  const names = Object.keys(sizes).filter((name) => name.startsWith(core)).sort();
+  wasm ??= downloadParts(names, (name) => urls[`../ffmpeg/${name}.bin`]!, sizes, { lanes: names.length }).then((parts) =>
+    URL.createObjectURL(new Blob([...parts.values()], { type: 'application/wasm' })),
+  );
+  wasm.catch(() => (wasm = undefined));
+  return wasm;
+}
+
 async function load(): Promise<FFmpeg> {
   if (instance?.loaded) return instance;
   const ffmpeg = new FFmpeg();
@@ -51,7 +64,7 @@ async function load(): Promise<FFmpeg> {
   const threaded = crossOriginIsolated && !mobile;
   await ffmpeg.load({
     coreURL: new URL(threaded ? threadedCore : singleCore, location.href).href,
-    wasmURL: new URL(threaded ? threadedWasm : singleWasm, location.href).href,
+    wasmURL: await unpacked(threaded ? 'threaded' : 'single'),
   });
   return (instance = ffmpeg);
 }

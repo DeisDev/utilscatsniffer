@@ -36,13 +36,15 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Build WebAssembly
         run: npm run build:wasm
-      - name: Restore LibreOffice parts
+      - name: Restore packed programs
         uses: actions/cache@v4
         with:
-          path: src/office
-          key: office-${{ hashFiles('scripts/build-office.mjs', 'package-lock.json') }}
-      - name: Pack LibreOffice
-        run: npm run build:office
+          path: |
+            src/office
+            src/ffmpeg
+          key: packed-${{ hashFiles('scripts/*.mjs', 'package-lock.json') }}
+      - name: Pack LibreOffice and ffmpeg
+        run: npm run build:office && npm run build:ffmpeg
       - name: Check Astro, Svelte and TypeScript
         run: npm run check
       - name: Build static HTML

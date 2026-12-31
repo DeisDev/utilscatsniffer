@@ -41,7 +41,8 @@ export default defineConfig({
   },
   vite: {
     build: { target: 'es2023', chunkSizeWarningLimit: 4000, assetsInlineLimit: 0 },
-    worker: { format: 'es' },
+    // The same names as in pages, so a file both use is stored and downloaded once.
+    worker: { format: 'es', rolldownOptions: { output: { assetFileNames: '_astro/[name].[hash][extname]' } } },
     optimizeDeps: {
       // These packages find their WASM next to their own files.
       exclude: ['@ffmpeg/ffmpeg', '@jsquash/webp', '@jsquash/jpeg', '@jsquash/avif', '@jsquash/jxl', '@jsquash/oxipng', 'wasm-media-encoders'],

@@ -10,6 +10,7 @@
     "dev": "astro dev",
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:office": "node scripts/build-office.mjs",
+    "build:ffmpeg": "node scripts/build-ffmpeg.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check && svelte-check --threshold error",

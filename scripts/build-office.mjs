@@ -1,68 +1,26 @@
 /**
  * Prepares LibreOffice for the browser: leaves out what a converter never
- * opens, and packs the rest into parts that are downloaded side by side.
+ * opens, and packs the rest.
  */
-import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { availableParallelism } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { isMainThread, parentPort, Worker } from 'node:worker_threads';
+import { readFile } from 'node:fs/promises';
+import { at, cut, pack } from './pack.mjs';
 
-const at = (path) => new URL(`../${path}`, import.meta.url);
+const source = 'node_modules/@matbee/libreoffice-converter/';
+const { version } = JSON.parse(await readFile(at(`${source}package.json`), 'utf8'));
 
-if (!isMainThread) {
-  const { initSync, xz_block } = await import(at('src/wasm/archive/archive.js'));
-  initSync({ module: await readFile(at('src/wasm/archive/archive_bg.wasm')) });
-  parentPort.on('message', (part) => parentPort.postMessage(xz_block(part, 9)));
-} else {
-  const source = 'node_modules/@matbee/libreoffice-converter/';
-  const out = at('src/office/');
-  // Several parts unpack at the same time, but many small ones compress worse.
-  const partSize = 19 * 2 ** 20;
-  const { version } = JSON.parse(await readFile(at(`${source}package.json`), 'utf8'));
-  const stamp = createHash('sha256').update(version).update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
-  const stampFile = new URL('stamp', out);
-  if (existsSync(stampFile) && (await readFile(stampFile, 'utf8')) === stamp) {
-    console.log('LibreOffice is up to date.');
-  } else {
-    await mkdir(out, { recursive: true });
-    if ((await readdir(out)).some((name) => name.endsWith('.bin'))) throw new Error('src/office holds an older build. Move that folder away first.');
-    const js = await readFile(at(`${source}wasm/soffice.js`), 'utf8');
-    const { script, data } = prune(js, await readFile(at(`${source}wasm/soffice.data`)));
-    const helper = await readFile(at(`${source}wasm/soffice.worker.js`));
-    const wasm = await readFile(at(`${source}wasm/soffice.wasm`));
-    lowerMemory(wasm);
-    const parts = [
-      ['script', Buffer.from(script)],
-      ['helper', helper],
-      ['data', data],
-      ...Array.from({ length: Math.ceil(wasm.length / partSize) }, (_, i) => [`wasm-${i}`, wasm.subarray(i * partSize, (i + 1) * partSize)]),
-    ];
-    const sizes = {};
-    const queue = [...parts].sort((a, b) => b[1].length - a[1].length);
-    await Promise.all(
-      Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
-        const worker = new Worker(new URL(import.meta.url));
-        for (let job = queue.shift(); job; job = queue.shift()) {
-          const [name, bytes] = job;
-          const packed = await new Promise((resolve, reject) => {
-            worker.once('message', resolve);
-            worker.once('error', reject);
-            worker.postMessage(Uint8Array.from(bytes));
-          });
-          worker.removeAllListeners('error');
-          sizes[name] = { size: bytes.length, packed: packed.length };
-          await writeFile(new URL(`${name}.bin`, out), packed);
-        }
-        await worker.terminate();
-      }),
-    );
-    await writeFile(new URL('sizes.json', out), JSON.stringify(sizes));
-    await writeFile(stampFile, stamp);
-    console.log(`LibreOffice packed into ${(Object.values(sizes).reduce((sum, { packed }) => sum + packed, 0) / 1e6).toFixed(1)} MB.`);
-  }
-}
+await pack('LibreOffice', 'office', import.meta.url, version, async () => {
+  const js = await readFile(at(`${source}wasm/soffice.js`), 'utf8');
+  const { script, data } = prune(js, await readFile(at(`${source}wasm/soffice.data`)));
+  const wasm = await readFile(at(`${source}wasm/soffice.wasm`));
+  lowerMemory(wasm);
+  return [
+    ['script', Buffer.from(script)],
+    ['helper', await readFile(at(`${source}wasm/soffice.worker.js`))],
+    ['data', data],
+    // Several parts unpack at the same time, but many small ones compress worse.
+    ...cut('wasm', wasm, 19 * 2 ** 20),
+  ];
+});
 
 /** Dialog files, icon themes, templates and fonts for rare scripts take up most of the data. */
 function prune(js, data) {

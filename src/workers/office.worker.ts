@@ -1,11 +1,10 @@
 /** Runs LibreOffice, which reads and writes the files of nearly every office program. */
 import { CodedError, serve, type Context } from '../lib/rpc';
 import sizes from '../office/sizes.json';
-import { runWhile } from './crew';
+import { downloadParts } from './download';
 
 const urls = import.meta.glob<string>('../office/*.bin', { query: '?url', import: 'default', eager: true });
-type Part = keyof typeof sizes;
-const parts = Object.keys(sizes) as Part[];
+const parts = Object.keys(sizes);
 
 interface LibreOffice {
   HEAPU8: Uint8Array;
@@ -22,37 +21,9 @@ interface LibreOffice {
 let office: { module: LibreOffice; handle: number } | undefined;
 let loading: Promise<void> | undefined;
 
-async function download(context: Context): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
-  const total = Object.values(sizes).reduce((sum, { packed }) => sum + packed, 0);
-  let received = 0;
-  const packed = new Map(
-    await Promise.all(
-      parts.map(async (name) => {
-        const response = await fetch(urls[`../office/${name}.bin`]!);
-        if (!response.ok) throw new CodedError('download', `${response.status} ${name}`);
-        const bytes = new Uint8Array(sizes[name].packed);
-        let at = 0;
-        for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-          bytes.set(chunk, at);
-          at += chunk.length;
-          context.progress((received += chunk.length) / total);
-        }
-        return [name, bytes] as const;
-      }),
-    ).catch((error) => {
-      throw error instanceof CodedError ? error : new CodedError('download', String(error));
-    }),
-  );
-  let next = 0;
-  const unpacked = await runWhile('unpack', async () => (next < parts.length ? [packed.get(parts[next]!)!, sizes[parts[next++]!].size] : undefined), {
-    lanes: Math.min(parts.length, context.threads),
-  });
-  return new Map(parts.map((name, i) => [name, unpacked[i]!]));
-}
-
 async function start(context: Context) {
   await context.reserve(900e6, 'office');
-  const files = await download(context);
+  const files = await downloadParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.threads, onProgress: context.progress });
   const source = new TextDecoder().decode(files.get('script')!);
   const script = URL.createObjectURL(new Blob([files.get('script')!], { type: 'text/javascript' }));
   const helper = URL.createObjectURL(new Blob([files.get('helper')!], { type: 'text/javascript' }));
