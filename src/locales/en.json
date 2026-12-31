@@ -499,6 +499,7 @@
     "sample": "The quick brown fox jumps over the lazy dog. 0123456789"
   },
   "codes": {
+    "unreadable": "{name} could not be opened. Try a PNG or JPEG.",
     "tabMake": "Make",
     "tabRead": "Read",
     "text": "Text or link",

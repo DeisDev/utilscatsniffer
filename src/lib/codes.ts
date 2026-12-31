@@ -42,7 +42,9 @@ export async function readCodes(source: Blob | ImageData): Promise<{ kind: strin
     // The browser knows more picture formats than the reader does.
     const bitmap = await createImageBitmap(source);
     const scale = Math.min(1, 3000 / Math.max(bitmap.width, bitmap.height));
-    const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
     const context = canvas.getContext('2d')!;
     // Transparent codes need a light background.
     context.fillStyle = 'white';

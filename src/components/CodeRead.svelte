@@ -26,9 +26,13 @@
     missed = [];
     error = '';
     for (const file of files) {
-      const codes = await readCodes(file).catch(() => []);
-      if (codes.length) keep(codes, file.name);
-      else missed.push(file.name);
+      try {
+        const codes = await readCodes(file);
+        if (codes.length) keep(codes, file.name);
+        else missed.push(file.name);
+      } catch {
+        error = t('codes.unreadable', { name: file.name });
+      }
     }
     busy = false;
   }
@@ -52,7 +56,7 @@
     const [player, own] = [video, stream];
     player.srcObject = own;
     let timer: ReturnType<typeof setTimeout>;
-    const canvas = new OffscreenCanvas(1, 1);
+    const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true })!;
     const look = async () => {
       if (player.videoWidth) {
