@@ -276,7 +276,7 @@ pub fn gif_remap(
         .map_err(err)
 }
 
-fn remap(
+pub(crate) fn remap(
     frame: &[RGBA8],
     width: usize,
     height: usize,

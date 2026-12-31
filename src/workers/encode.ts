@@ -44,7 +44,13 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
     case 'png': {
       if (lossless) return optimizePng(image, effort, threads);
       const rust = await loadRust();
-      const reduced = rust.quantize_png(bytesOf(image), image.width, image.height, options.colors, options.dither, pick(8, 5, 3));
+      const { width, height } = image;
+      const speed = pick(8, 5, 3);
+      if (threads > 1 && width * height > 2e6) {
+        const reduced = await reduceColors(image, options, speed, threads);
+        return effort === 'small' ? optimizePng(reduced, effort, threads) : repack(reduced, pick(6, 10, 10), threads);
+      }
+      const reduced = rust.quantize_png(bytesOf(image), width, height, options.colors, options.dither, speed);
       return optimizePng(reduced, effort, threads);
     }
     case 'gif': {
@@ -68,15 +74,36 @@ export async function encodeStill(image: Pixels, format: string, options: Settin
   }
 }
 
+/** Finds the colors once and then draws strips of the picture side by side. */
+async function reduceColors(image: Pixels, { colors, dither }: Settings, speed: number, threads: number): Promise<Uint8Array> {
+  const [rust, { runAll }] = await Promise.all([loadRust(), import('./crew')]);
+  const { width, height } = image;
+  const data = bytesOf(image);
+  const palette = rust.png_palette(data, width, height, colors, speed);
+  const lanes = Math.min(8, threads);
+  const rows = Math.ceil(height / lanes);
+  const strips = await runAll('remapStrip', Math.ceil(height / rows), (i) => {
+    const lead = Math.min(8, i * rows);
+    const from = i * rows - lead;
+    const to = Math.min(height, (i + 1) * rows);
+    return [data.slice(from * width * 4, to * width * 4), width, to - from, lead, palette, dither];
+  }, { lanes });
+  const indices = new Uint8Array(width * height);
+  strips.forEach((strip, i) => indices.set(strip, i * rows * width));
+  return rust.png_join(indices, width, height, palette);
+}
+
+async function repack(png: Uint8Array, level: number, threads: number): Promise<Uint8Array> {
+  const [{ repackPng }, { runAll }] = await Promise.all([import('./strips'), import('./crew')]);
+  return repackPng(png, level, (count, argsFor) => runAll('compressStrip', count, argsFor, { lanes: Math.min(8, threads) }));
+}
+
 export async function optimizePng(source: Uint8Array | Pixels, effort: ImageOptions['effort'], threads = 1): Promise<Uint8Array> {
   const { default: optimise } = await import('./oxipng');
   // Higher levels take several times longer on big pictures and save only a few percent.
   const big = (source instanceof Uint8Array ? source.length * 2 : source.width * source.height) > 2e6;
-  if (big && threads > 1 && effort === 'balanced') {
-    // The last step of a higher level runs on one core, so it is done here on all of them.
-    const [{ repackPng }, { runAll }] = await Promise.all([import('./strips'), import('./crew')]);
-    return repackPng(await optimise(source, 0, threads), 10, (count, argsFor) => runAll('compressStrip', count, argsFor, { lanes: Math.min(8, threads) }));
-  }
+  // The last step of a higher level runs on one core, so it is done here on all of them.
+  if (big && threads > 1 && effort === 'balanced') return repack(await optimise(source, 0, threads), 10, threads);
   return optimise(source, { fast: big ? 0 : 1, balanced: big ? 1 : 2, small: big ? 3 : 4 }[effort], threads);
 }
 

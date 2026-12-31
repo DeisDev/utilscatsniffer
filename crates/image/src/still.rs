@@ -4,10 +4,10 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image, images::ImageRef,
 };
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, RgbImage, RgbaImage};
-use rgb::{FromSlice, RGBA};
+use rgb::{ComponentBytes, FromSlice, RGBA};
 use wasm_bindgen::prelude::*;
 
-use crate::err;
+use crate::{err, gif::remap};
 
 pub(crate) fn resize_rgba(
     data: &[u8],
@@ -114,7 +114,62 @@ pub fn quantize_png(
     let mut quantized = attributes.quantize(&mut picture).map_err(err)?;
     quantized.set_dithering_level(dither).map_err(err)?;
     let (palette, indices) = quantized.remapped(&mut picture).map_err(err)?;
+    write_indexed(indices, width, height, &palette)
+}
 
+/// Picks the colors for `png_remap`.
+#[wasm_bindgen]
+pub fn png_palette(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    colors: u32,
+    speed: i32,
+) -> Result<Vec<u8>, JsError> {
+    let mut attributes = imagequant::new();
+    attributes.set_max_colors(colors.clamp(2, 256)).map_err(err)?;
+    attributes.set_speed(speed).map_err(err)?;
+    let mut picture = attributes
+        .new_image_borrowed(data.as_rgba(), width as usize, height as usize, 0.0)
+        .map_err(err)?;
+    let mut quantized = attributes.quantize(&mut picture).map_err(err)?;
+    Ok(quantized.palette().as_bytes().to_vec())
+}
+
+/// Draws a strip of a picture with a palette. The first `lead` rows belong to
+/// the strip above and only make sure that the dithering carries on smoothly.
+#[wasm_bindgen]
+pub fn png_remap(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    lead: u32,
+    palette: &[u8],
+    dither: f32,
+) -> Result<Vec<u8>, JsError> {
+    let (width, height) = (width as usize, height as usize);
+    let palette = palette.as_rgba();
+    let made = remap(data.as_rgba(), width, height, palette, 256, dither).map_err(err)?;
+    Ok(made.into_indices().split_off(lead as usize * width))
+}
+
+/// Writes a PNG from the joined strips of `png_remap`.
+#[wasm_bindgen]
+pub fn png_join(
+    indices: Vec<u8>,
+    width: u32,
+    height: u32,
+    palette: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    write_indexed(indices, width, height, palette.as_rgba())
+}
+
+fn write_indexed(
+    indices: Vec<u8>,
+    width: u32,
+    height: u32,
+    palette: &[RGBA<u8>],
+) -> Result<Vec<u8>, JsError> {
     let depth = match palette.len() {
         0..=2 => png::BitDepth::One,
         3..=4 => png::BitDepth::Two,
@@ -141,6 +196,9 @@ pub fn quantize_png(
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(png::ColorType::Indexed);
     encoder.set_depth(depth);
+    // The optimizer compresses it again.
+    encoder.set_compression(png::Compression::Fastest);
+    encoder.set_filter(png::Filter::NoFilter);
     encoder.set_palette(palette.iter().flat_map(|c| [c.r, c.g, c.b]).collect::<Vec<_>>());
     if palette.iter().any(|c| c.a < 255) {
         encoder.set_trns(palette.iter().map(|c| c.a).collect::<Vec<_>>());

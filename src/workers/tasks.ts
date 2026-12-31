@@ -45,6 +45,11 @@ export const tasks = {
     return { palette: made.palette, indices: made.into_indices() };
   },
 
+  /** Draws a strip of a picture with a palette. */
+  async remapStrip(strip: Uint8Array, width: number, height: number, lead: number, palette: Uint8Array, dither: number): Promise<Uint8Array> {
+    return (await loadRust()).png_remap(strip, width, height, lead, palette, dither);
+  },
+
   async pack(pixels: Uint8Array, palette: Uint8Array, lossy: number): Promise<Uint8Array> {
     return (await loadRust()).gif_pack(pixels, palette, lossy);
   },

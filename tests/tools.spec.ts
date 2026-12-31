@@ -68,23 +68,30 @@ test('converts a photo-sized picture to JPEG XL', async ({ page }) => {
   await expect(page.locator('img.after')).toBeVisible();
 });
 
-test('compresses a photo-sized PNG without changing it', async ({ page }) => {
-  await open(page, 'images');
-  await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('png');
-  await page.getByLabel('Lossless').check();
-  const photo = await picture(page, 3000, 2000);
-  await choose(page, photo);
-  const { bytes } = await download(page, 'Save large.png');
-  const same = await page.evaluate(async (files) => {
-    const [before, after] = await Promise.all(files.map(async (base64) => {
+/** Average difference between two pictures, or infinity when their sizes differ. */
+function difference(page: Page, before: Buffer, after: Buffer) {
+  return page.evaluate(async (files) => {
+    const [a, b] = await Promise.all(files.map(async (base64) => {
       const bitmap = await createImageBitmap(await (await fetch(`data:;base64,${base64}`)).blob());
       const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
       context.drawImage(bitmap, 0, 0);
       return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
     }));
-    return before!.length === after!.length && before!.every((value, i) => value === after![i]);
-  }, [photo.buffer, bytes].map((file) => file.toString('base64')));
-  expect(same).toBe(true);
+    if (a!.length !== b!.length) return Infinity;
+    return a!.reduce((sum, value, i) => sum + Math.abs(value - b![i]!), 0) / a!.length;
+  }, [before, after].map((file) => file.toString('base64')));
+}
+
+test('compresses a photo-sized PNG with and without fewer colors', async ({ page }) => {
+  await open(page, 'images');
+  await page.getByRole('combobox', { name: 'Format', exact: true }).selectOption('png');
+  const photo = await picture(page, 3000, 2000);
+  await choose(page, photo);
+  const small = await download(page, 'Save large.png');
+  expect(await difference(page, photo.buffer, small.bytes)).toBeLessThan(6);
+  await page.getByLabel('Lossless').check();
+  await expect(page.locator('tbody progress')).toHaveCount(0);
+  await expect.poll(async () => difference(page, photo.buffer, (await download(page, 'Save large.png')).bytes)).toBe(0);
 });
 
 test.describe('on a phone', () => {
