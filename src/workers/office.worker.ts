@@ -22,7 +22,9 @@ let office: { module: LibreOffice; handle: number } | undefined;
 let loading: Promise<void> | undefined;
 
 async function start(context: Context) {
-  await context.reserve(900e6, 'office');
+  await context.reserve(800e6, 'office').catch(() => {
+    throw new CodedError('officeMemory');
+  });
   const files = streamParts(parts, (name) => urls[`../office/${name}.bin`]!, sizes, { lanes: context.threads, onProgress: context.progress });
   const take = async (name: string) => {
     const bytes = await files.get(name)!;
@@ -55,7 +57,7 @@ async function start(context: Context) {
   const module = await new Promise<LibreOffice>((resolve, reject) => {
     const setup = {
       // It grows when a document needs more.
-      INITIAL_MEMORY: 256 * 2 ** 20,
+      INITIAL_MEMORY: 128 * 2 ** 20,
       mainScriptUrlOrBlob: script,
       getPreloadedPackage: () => data,
       instantiateWasm(imports: WebAssembly.Imports, done: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void) {

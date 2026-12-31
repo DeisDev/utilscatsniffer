@@ -150,6 +150,7 @@
     "encode": "The file could not be converted with these settings.",
     "memory": "Your browser ran out of memory. Try a smaller size or fewer files.",
     "tooLarge": "This needs more memory than your device can spare. Try a smaller size, fewer files or another format.",
+    "officeMemory": "Office files need more memory than your device can spare. Try it on a computer.",
     "noStream": "This file has no video or audio that can be converted.",
     "fastUnsupported": "Your browser can’t encode this video with its own encoder. Set Encoder to Best quality.",
     "password": "This file needs a password.",

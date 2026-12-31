@@ -46,7 +46,8 @@ function prune(js, data) {
   const pool = 'var pthreadPoolSize=4;';
   if (!js.includes(pool)) throw new Error('The thread pool in soffice.js was not found.');
   // Threads beyond this pool only start once the running call returns, which never happens when it waits for them.
-  const script = (js.slice(0, start) + JSON.stringify({ files, remote_package_size: size }) + js.slice(end + 1)).replace(pool, 'var pthreadPoolSize=12;');
+  // Seven run at once at most, and each keeps memory.
+  const script = (js.slice(0, start) + JSON.stringify({ files, remote_package_size: size }) + js.slice(end + 1)).replace(pool, 'var pthreadPoolSize=8;');
   return { script, data: Buffer.concat(kept) };
 }
 
