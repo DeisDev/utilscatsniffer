@@ -1,12 +1,13 @@
-//! Writes archives and reads 7z and RAR. Other formats are read by libarchive,
-//! which knows many more but cannot decrypt these two.
+//! Compresses blocks for archives, writes the ones with a password, and reads 7z
+//! and RAR. Other formats are read by libarchive, which knows many more but
+//! cannot decrypt these two.
 
 use std::cell::RefCell;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
-use flate2::{Compression, write::GzEncoder};
+use flate2::{Compress, Compression, FlushCompress, Status};
 use js_sys::{Function, Uint8Array};
-use lzma_rust2::{XzOptions, XzWriter};
+use lzma_rust2::{Lzma2Options as BlockOptions, Lzma2Writer, XzOptions, XzWriter};
 use rars::{ArchiveReadOptions, ErrorKind, ExtractionDecision, filename::LegacyNameEncoding};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveReader, ArchiveWriter as SevenZip, EncoderConfiguration, Error, NtTime, Password,
@@ -105,18 +106,15 @@ enum Kind {
     Zip { writer: Box<ZipWriter<StreamWriter<Sink>>>, level: i64, password: String },
     // The 7z header comes first and is written last, so this one stays in memory.
     SevenZip { writer: Box<SevenZip<Cursor<Vec<u8>>>>, sink: Sink },
-    Tar(tar::Builder<Sink>),
-    TarGz(tar::Builder<GzEncoder<Sink>>),
-    TarXz(Box<tar::Builder<XzWriter<Sink>>>),
 }
 
+/// Writes archives with a password.
 #[wasm_bindgen]
 pub struct ArchiveWriter(Kind);
 
 #[wasm_bindgen]
 impl ArchiveWriter {
-    /// `format`: zip, 7z, tar, tar.gz or tar.xz. `level`: 1 to 9.
-    /// Only zip and 7z use the password.
+    /// `format`: zip or 7z. `level`: 0 to 9.
     #[wasm_bindgen(constructor)]
     pub fn new(format: &str, level: u32, password: &str, emit: Function) -> Result<ArchiveWriter, JsError> {
         let sink = Sink::new(emit);
@@ -129,18 +127,11 @@ impl ArchiveWriter {
             "7z" => {
                 let mut writer = SevenZip::new(Cursor::new(Vec::new())).map_err(err)?;
                 let mut methods: Vec<EncoderConfiguration> = Vec::new();
-                if !password.is_empty() {
-                    methods.push(AesEncoderOptions::new(password.into()).into());
-                }
+                methods.push(AesEncoderOptions::new(password.into()).into());
                 methods.push(Lzma2Options::from_level(level).into());
                 writer.set_content_methods(methods);
                 Kind::SevenZip { writer: Box::new(writer), sink }
             }
-            "tar" => Kind::Tar(tar::Builder::new(sink)),
-            "tar.gz" => Kind::TarGz(tar::Builder::new(GzEncoder::new(sink, Compression::new(level)))),
-            "tar.xz" => Kind::TarXz(Box::new(tar::Builder::new(
-                XzWriter::new(sink, XzOptions::with_preset(level)).map_err(err)?,
-            ))),
             other => return Err(err(format!("unknown format {other}"))),
         }))
     }
@@ -174,12 +165,8 @@ impl ArchiveWriter {
                         options = options.last_modified_time(time);
                     }
                 }
-                if password.is_empty() {
-                    writer.start_file(path, options).map_err(err)?;
-                } else {
-                    let options = options.with_aes_encryption(AesMode::Aes256, password);
-                    writer.start_file(path, options).map_err(err)?;
-                }
+                let options = options.with_aes_encryption(AesMode::Aes256, password);
+                writer.start_file(path, options).map_err(err)?;
                 std::io::copy(&mut source, writer).map_err(err)?;
             }
             Kind::SevenZip { writer, .. } => {
@@ -193,9 +180,6 @@ impl ArchiveWriter {
                 };
                 writer.push_archive_entry(entry, (size > 0).then_some(source)).map_err(err)?;
             }
-            Kind::Tar(tar) => append(tar, path, size, modified, source)?,
-            Kind::TarGz(tar) => append(tar, path, size, modified, source)?,
-            Kind::TarXz(tar) => append(tar, path, size, modified, source)?,
         }
         Ok(())
     }
@@ -207,26 +191,61 @@ impl ArchiveWriter {
                 sink.write_all(writer.finish().map_err(err)?.get_ref()).map_err(err)?;
                 sink
             }
-            Kind::Tar(tar) => tar.into_inner().map_err(err)?,
-            Kind::TarGz(tar) => tar.into_inner().and_then(GzEncoder::finish).map_err(err)?,
-            Kind::TarXz(tar) => tar.into_inner().and_then(XzWriter::finish).map_err(err)?,
         };
         sink.flush().map_err(err)
     }
 }
 
-fn append<W: Write>(
-    tar: &mut tar::Builder<W>,
-    path: &str,
-    size: u64,
-    modified: f64,
-    source: Source,
-) -> Result<(), JsError> {
-    let mut header = tar::Header::new_gnu();
-    header.set_size(size);
-    header.set_mode(0o644);
-    header.set_mtime((modified / 1000.0).max(0.0) as u64);
-    tar.append_data(&mut header, path, source).map_err(err)
+/// Compresses one block of a longer Deflate stream. Blocks made apart can be
+/// joined, because each ends on a whole byte. Only the last one ends the stream.
+#[wasm_bindgen]
+pub fn deflate_block(data: &[u8], level: u32, last: bool) -> Result<Vec<u8>, JsError> {
+    let mut encoder = Compress::new(Compression::new(level), false);
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+    loop {
+        out.reserve(data.len() / 8 + 64);
+        let input = &data[encoder.total_in() as usize..];
+        let status = encoder.compress_vec(input, &mut out, flush).map_err(err)?;
+        let done = encoder.total_in() as usize == data.len() && out.len() < out.capacity();
+        if status == Status::StreamEnd || !last && done {
+            return Ok(out);
+        }
+    }
+}
+
+#[wasm_bindgen]
+pub fn crc32(data: &[u8]) -> u32 {
+    crc32fast::hash(data)
+}
+
+/// Checksum of two joined pieces. `length` is the size of the second one.
+#[wasm_bindgen]
+pub fn crc32_join(first: u32, second: u32, length: f64) -> u32 {
+    let mut whole = crc32fast::Hasher::new_with_initial(first);
+    whole.combine(&crc32fast::Hasher::new_with_initial_len(second, length as u64));
+    whole.finalize()
+}
+
+/// Compresses a block into an XZ file of its own. Joined XZ files count as one.
+#[wasm_bindgen]
+pub fn xz_block(data: &[u8], level: u32) -> Result<Vec<u8>, JsError> {
+    let mut writer = XzWriter::new(Vec::new(), XzOptions::with_preset(level)).map_err(err)?;
+    writer.write_all(data).map_err(err)?;
+    writer.finish().map_err(err)
+}
+
+/// Compresses one block of a longer LZMA2 stream, for 7z.
+#[wasm_bindgen]
+pub fn lzma2_block(data: &[u8], level: u32, last: bool) -> Result<Vec<u8>, JsError> {
+    let mut writer = Lzma2Writer::new(Vec::new(), BlockOptions::with_preset(level));
+    writer.write_all(data).map_err(err)?;
+    let mut out = writer.finish().map_err(err)?;
+    // A zero byte ends the stream.
+    if !last {
+        out.pop();
+    }
+    Ok(out)
 }
 
 /// Error messages here are codes that the page translates.

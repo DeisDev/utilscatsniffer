@@ -22,29 +22,6 @@ export interface NamedBlob {
   blob: Blob;
 }
 
-/** Joins finished files into a ZIP without compressing them again. */
-export async function zip(files: NamedBlob[]): Promise<Blob> {
-  const { Zip, ZipPassThrough } = await import('fflate');
-  const parts: BlobPart[] = [];
-  const used = new Set<string>();
-  return new Promise((resolve, reject) => {
-    const archive = new Zip((error, chunk, final) => {
-      if (error) return reject(error);
-      parts.push(chunk as Uint8Array<ArrayBuffer>);
-      if (final) resolve(new Blob(parts, { type: 'application/zip' }));
-    });
-    (async () => {
-      for (const { name, blob } of files) {
-        const entry = new ZipPassThrough(unique(name, used));
-        archive.add(entry);
-        for await (const chunk of blob.stream()) entry.push(chunk);
-        entry.push(new Uint8Array(), true);
-      }
-      archive.end();
-    })().catch(reject);
-  });
-}
-
 /** Adds (2), (3)… to names already taken. */
 export function unique(name: string, used: Set<string>): string {
   let candidate = name;

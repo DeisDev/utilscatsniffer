@@ -364,6 +364,7 @@
     "tabExtract": "Open",
     "name": "File name",
     "level": "Compression",
+    "levelNone": "None",
     "levelFast": "Fastest",
     "levelNormal": "Normal",
     "levelBest": "Smallest",

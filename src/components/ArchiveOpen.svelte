@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { openArchive, type OpenArchive } from '../lib/archive';
-  import { rename, save, zip } from '../lib/files';
+  import { openArchive, zip, type OpenArchive } from '../lib/archive';
+  import { rename, save } from '../lib/files';
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
   import { baseName } from '../lib/checksums';

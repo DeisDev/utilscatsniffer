@@ -1,8 +1,11 @@
 /** Steps of a job that can run on any worker. */
+import type { packBlock } from './archive-wasm';
 import { loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
 
 export const tasks = {
+  packBlock: async (...args: Parameters<typeof packBlock>) => (await import('./archive-wasm')).packBlock(...args),
+
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
 
   /** Draws a frame with a palette, or with one of its own when that is empty. */

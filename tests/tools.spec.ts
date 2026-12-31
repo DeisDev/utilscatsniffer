@@ -145,6 +145,23 @@ for (const format of ['zip', '7z']) {
   });
 }
 
+for (const format of ['zip', '7z', 'tar.gz', 'tar.xz']) {
+  test(`unpacks a ${format} archive it made`, async ({ page }) => {
+    // Several blocks, so they are compressed side by side.
+    const lines = Buffer.from(Array.from({ length: 1_200_000 }, (_, i) => `line ${i * 7919}\n`).join(''));
+    const text = { name: 'lines.txt', mimeType: 'text/plain', buffer: lines };
+    await open(page, 'archives');
+    await choose(page, text, { name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+    await page.getByRole('combobox', { name: 'Format' }).selectOption(format);
+    const archive = await download(page, 'Create archive');
+    await page.getByRole('tab', { name: 'Open' }).click();
+    await choose(page, { name: archive.name, mimeType: 'application/octet-stream', buffer: archive.bytes });
+    const { bytes } = await download(page, /^Save .*lines\.txt$/);
+    expect(bytes.equals(lines)).toBe(true);
+    expect((await download(page, 'Save everything as ZIP')).bytes.length).toBeGreaterThan(lines.length);
+  });
+}
+
 test('opens a RAR archive with a password', async ({ page }) => {
   await open(page, 'archives');
   await page.getByRole('tab', { name: 'Open' }).click();

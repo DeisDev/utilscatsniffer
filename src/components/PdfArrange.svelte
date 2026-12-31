@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { BuildOptions, PageSource } from '../workers/pdf.worker';
-  import { accept, rename, save, toolFor, zip } from '../lib/files';
+  import { zip } from '../lib/archive';
+  import { accept, rename, save, toolFor } from '../lib/files';
   import { receive } from '../lib/handoff.svelte';
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';

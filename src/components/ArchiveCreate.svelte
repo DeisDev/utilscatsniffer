@@ -88,7 +88,7 @@
       <div class="fields">
         <div class="field">
           <label for="{id}-format">{t('options.format')}</label>
-          <select id="{id}-format" bind:value={options.format}>
+          <select id="{id}-format" bind:value={options.format} onchange={() => { if (options.format !== 'zip') options.level ||= 6; }}>
             <option value="zip">{t('archives.formats.zip')}</option>
             <option value="7z">{t('archives.formats.sevenZip')}</option>
             <option value="tar.gz">{t('archives.formats.tarGz')}</option>
@@ -100,6 +100,7 @@
           <div class="field">
             <label for="{id}-level">{t('archives.level')}</label>
             <select id="{id}-level" bind:value={options.level}>
+              {#if options.format === 'zip'}<option value={0}>{t('archives.levelNone')}</option>{/if}
               <option value={1}>{t('archives.levelFast')}</option>
               <option value={6}>{t('archives.levelNormal')}</option>
               <option value={9}>{t('archives.levelBest')}</option>

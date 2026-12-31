@@ -1,23 +1,24 @@
 import { CodedError, serve, type Context } from '../lib/rpc';
-import initArchive, { ArchiveWriter, RarReader, SevenZipReader } from '../wasm/archive/archive.js';
-import wasmUrl from '../wasm/archive/archive_bg.wasm?url';
+import type { RarReader, SevenZipReader } from '../wasm/archive/archive.js';
+import { loadArchive, type Packed } from './archive-wasm';
+import { gzipFile, sevenZipFile, tarFile, zipFile, type Entry } from './containers';
+import { runWhile } from './crew';
 import { Parts } from './parts';
 
 export interface ArchiveOptions {
   format: 'zip' | '7z' | 'tar.gz' | 'tar.xz' | 'tar';
+  /** 0 stores ZIP entries without compressing them. */
   level: number;
   password: string;
 }
 
-let ready: Promise<unknown> | undefined;
-const load = () => (ready ??= initArchive({ module_or_path: wasmUrl }));
 const reader = new FileReaderSync();
 
 let opened: { file: File; password: string; archive: SevenZipReader | RarReader } | undefined;
 
 /** Keeps the archive open, because files are usually taken from it one by one. */
 async function unlock(file: File, password: string): Promise<SevenZipReader | RarReader> {
-  await load();
+  const { RarReader, SevenZipReader } = await loadArchive();
   if (opened?.file.name !== file.name || opened.file.size !== file.size || opened.file.lastModified !== file.lastModified || opened.password !== password) {
     opened?.archive.free();
     opened = undefined;
@@ -31,27 +32,106 @@ async function unlock(file: File, password: string): Promise<SevenZipReader | Ra
 /** The Rust module reports error codes as messages. */
 const coded = (error: unknown) => (error instanceof Error && /^(password|wrongPassword|volume|memory|archive)$/.test(error.message) ? new CodedError(error.message) : error);
 
+type Method = 'deflate' | 'lzma2' | 'xz';
+
+/** Dictionary sizes of the LZMA levels. */
+const dictionaries: Record<number, number> = { 1: 1 << 20, 6: 8 << 20, 9: 64 << 20 };
+
+/** Splits files into blocks and compresses those side by side. */
+async function pack(context: Context, files: Blob[], method: Method, level: number, mayStore = false) {
+  const dictionary = method === 'deflate' ? 0 : (dictionaries[level] ?? 64 << 20);
+  const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
+  // Matches never reach back over the start of a block, so bigger ones compress better.
+  const share = Math.ceil(total / context.threads);
+  const size = method === 'deflate' ? 2 << 20 : Math.min(64 << 20, Math.max(4 << 20, dictionary, Math.min(dictionary * 2, share)));
+  // LZMA needs eleven times its dictionary.
+  const each = size * 2 + dictionary * 11;
+  const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.25e9;
+  const lanes = Math.max(1, Math.min(context.threads, 12, Math.floor(room / each), Math.ceil(total / (1 << 20))));
+  await context.reserve(100e6 + each * lanes, method);
+
+  const blocks: { file: number; size: number }[] = [];
+  /** Files whose first block did not get smaller, such as videos. The rest of them is not tried. */
+  const dense = new Set<number>();
+  let file = 0;
+  let from = 0;
+  let packed = 0;
+  const results = await runWhile(
+    'packBlock',
+    async () => {
+      while (file < files.length && from >= files[file]!.size) {
+        file++;
+        from = 0;
+      }
+      if (file >= files.length) return undefined;
+      const source = files[file]!;
+      const block = source.slice(from, from + size);
+      from += block.size;
+      blocks.push({ file, size: block.size });
+      return [block, method, dense.has(file) ? 0 : level, from >= source.size];
+    },
+    {
+      lanes,
+      onDone: (_, result: Packed, index) => {
+        const block = blocks[index]!;
+        if (mayStore && result.data && result.data.size > block.size * 0.98) dense.add(block.file);
+        context.progress((packed += block.size) / total);
+      },
+    },
+  );
+  const { crc32_join } = await loadArchive();
+  const made = files.map(() => ({ crc: 0, data: [] as Blob[], whole: true }));
+  results.forEach(({ crc, data }, i) => {
+    const { file, size } = blocks[i]!;
+    const result = made[file]!;
+    result.crc = crc32_join(result.crc, crc, size);
+    if (data) result.data.push(data);
+    else result.whole = false;
+  });
+  return made.map(({ crc, data, whole }, i) => ({ crc, data, smaller: whole && data.reduce((sum, blob) => sum + blob.size, 0) < files[i]!.size }));
+}
+
+/** Encrypted archives are written in one go. */
+async function lock(context: Context, files: Entry[], options: ArchiveOptions): Promise<Blob> {
+  const { ArchiveWriter } = await loadArchive();
+  const parts = new Parts();
+  const total = files.reduce((sum, { file }) => sum + file.size, 0) || 1;
+  // A 7z file is written in memory.
+  await context.reserve(100e6 + (options.format === '7z' ? (dictionaries[options.level] ?? 64 << 20) * 11 + total * 1.5 : 0), 'lock');
+  let before = 0;
+  const writer = new ArchiveWriter(options.format, options.level, options.password, (bytes: Uint8Array) => parts.push(bytes));
+  for (const { path, file } of files) {
+    const d = new Date(file.lastModified);
+    const date = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+    writer.add(path, file.size, file.lastModified, new Uint16Array(date), (from: number, to: number) => {
+      context.progress((before + from) / total);
+      return new Uint8Array(reader.readAsArrayBuffer(file.slice(from, to)));
+    });
+    before += file.size;
+  }
+  writer.finish();
+  return parts.finish('application/octet-stream');
+}
+
 const handlers = serve({
-  async create(context: Context, files: { path: string; file: File }[], options: ArchiveOptions): Promise<Blob> {
-    await load();
-    const parts = new Parts();
-    const total = files.reduce((sum, { file }) => sum + file.size, 0) || 1;
-    // LZMA needs eleven times its dictionary, and a 7z file is written in memory.
-    const dictionary = ['7z', 'tar.xz'].includes(options.format) ? ({ 1: 1e6, 6: 8.4e6, 9: 67.1e6 }[options.level] ?? 67.1e6) : 0;
-    await context.reserve(100e6 + dictionary * 11 + (options.format === '7z' ? total * 1.5 : 0), 'create');
-    let before = 0;
-    const writer = new ArchiveWriter(options.format, options.level, options.password, (bytes: Uint8Array) => parts.push(bytes));
-    for (const { path, file } of files) {
-      const d = new Date(file.lastModified);
-      const date = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
-      writer.add(path, file.size, file.lastModified, new Uint16Array(date), (from: number, to: number) => {
-        context.progress((before + from) / total);
-        return new Uint8Array(reader.readAsArrayBuffer(file.slice(from, to)));
-      });
-      before += file.size;
+  async create(context: Context, files: Entry[], options: ArchiveOptions): Promise<Blob> {
+    const { format, level } = options;
+    if (options.password) return lock(context, files, options);
+    if (format === 'zip') {
+      const packed = await pack(context, files.map(({ file }) => file), 'deflate', level, true);
+      return zipFile(files.map((entry, i) => ({ ...entry, crc: packed[i]!.crc, packed: packed[i]!.smaller ? new Blob(packed[i]!.data) : undefined })));
     }
-    writer.finish();
-    return parts.finish('application/octet-stream');
+    if (format === '7z') {
+      const filled = files.filter(({ file }) => file.size).map(({ file }) => file);
+      const whole = new Blob(filled);
+      const [[stream], crcs] = [await pack(context, [whole], 'lzma2', level), await pack(context, filled, 'deflate', 0)];
+      const { crc32 } = await loadArchive();
+      return sevenZipFile(files, stream?.data ?? [], crcs.map(({ crc }) => crc), dictionaries[level] ?? 64 << 20, crc32);
+    }
+    const tar = tarFile(files);
+    if (format === 'tar') return tar;
+    const [made] = await pack(context, [tar], format === 'tar.gz' ? 'deflate' : 'xz', level);
+    return format === 'tar.gz' ? gzipFile(made!.data, made!.crc, tar.size) : new Blob(made!.data, { type: 'application/x-xz' });
   },
 
   async list(_: Context, file: File, password: string): Promise<{ path: string; size: number }[]> {

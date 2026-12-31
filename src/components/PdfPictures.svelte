@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { PDFDocumentProxy } from 'pdfjs-dist';
   import { onMount } from 'svelte';
-  import { accept, rename, save, zip } from '../lib/files';
+  import { zip } from '../lib/archive';
+  import { accept, rename, save } from '../lib/files';
   import { formatBytes, t } from '../lib/i18n';
   import { explain } from '../lib/jobs.svelte';
   import { parsePages } from '../lib/page-ranges';

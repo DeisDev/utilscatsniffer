@@ -1,6 +1,7 @@
 <script lang="ts" generics="R extends { blob: Blob }, O extends object, E">
   import { onMount, type Snippet } from 'svelte';
-  import { accept, filesFrom, save, toolFor, zip, type Tool } from '../lib/files';
+  import { zip } from '../lib/archive';
+  import { accept, filesFrom, save, toolFor, type Tool } from '../lib/files';
   import { receive, sendTo } from '../lib/handoff.svelte';
   import { formatBytes, formatChange, t } from '../lib/i18n';
   import type { Job, JobList } from '../lib/jobs.svelte';

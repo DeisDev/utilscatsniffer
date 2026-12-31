@@ -27,12 +27,12 @@ function ask<K extends TaskName>(helper: Helper, task: K, args: TaskArgs<K>, kee
   });
 }
 
-interface CrewOptions {
+interface CrewOptions<Result> {
   /** How many run at the same time. With one lane everything runs right here. */
   lanes: number;
   /** Set when the first argument is big and the same for many calls. */
   keep?: boolean;
-  onDone?: (done: number) => void;
+  onDone?: (done: number, result: Result, index: number) => void;
 }
 
 /**
@@ -43,7 +43,7 @@ interface CrewOptions {
 export async function runWhile<K extends TaskName>(
   task: K,
   next: () => Promise<TaskArgs<K> | undefined>,
-  { lanes, keep = false, onDone }: CrewOptions,
+  { lanes, keep = false, onDone }: CrewOptions<TaskResult<K>>,
 ): Promise<TaskResult<K>[]> {
   const results: TaskResult<K>[] = [];
   let count = 0;
@@ -51,8 +51,9 @@ export async function runWhile<K extends TaskName>(
   if (lanes <= 1) {
     const run = tasks[task] as (...args: TaskArgs<K>) => Promise<TaskResult<K>>;
     for (let args = await next(); args; args = await next()) {
-      results.push(await run(...args));
-      onDone?.(++done);
+      const result = await run(...args);
+      results.push(result);
+      onDone?.(++done, result, results.length - 1);
     }
     return results;
   }
@@ -74,8 +75,9 @@ export async function runWhile<K extends TaskName>(
     await Promise.all(
       helpers.slice(0, lanes).map(async (helper) => {
         for (let job = await take(); job; job = await take()) {
-          results[job.index] = await ask(helper, task, job.args, keep);
-          onDone?.(++done);
+          const result = await ask(helper, task, job.args, keep);
+          results[job.index] = result;
+          onDone?.(++done, result, job.index);
         }
       }),
     );
@@ -92,7 +94,7 @@ export function runAll<K extends TaskName>(
   task: K,
   count: number,
   argsFor: (index: number) => TaskArgs<K>,
-  options: CrewOptions,
+  options: CrewOptions<TaskResult<K>>,
 ): Promise<TaskResult<K>[]> {
   let index = 0;
   return runWhile(task, async () => (index < count ? argsFor(index++) : undefined), { ...options, lanes: Math.min(options.lanes, count) });
