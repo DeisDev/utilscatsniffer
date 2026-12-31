@@ -95,19 +95,20 @@ export async function searchQuality<T>(
 
 /**
  * Repeats the search at smaller sizes until something fits. `rehearse` is a
- * cheap stand-in for `encode` that returns the sizes to expect.
+ * cheap stand-in for `encode` that returns the sizes to expect, for `trials`
+ * qualities at a time.
  */
 export async function fitSize<T>(
   encode: (qualities: number[], scale: number) => Promise<{ size: number; value: T }[]>,
   target: number,
-  { low, high, mayShrink, lanes, rehearse }: { low: number; high: number; mayShrink: boolean; lanes?: number; rehearse?: (qualities: number[], scale: number) => Promise<number[]> },
+  { low, high, mayShrink, lanes, trials = lanes, rehearse }: { low: number; high: number; mayShrink: boolean; lanes?: number; trials?: number; rehearse?: (qualities: number[], scale: number) => Promise<number[]> },
 ): Promise<Attempt<T> & { scale: number; fits: boolean }> {
   let scale = 1;
   for (let round = 0; ; round++) {
     const floor = mayShrink ? low : 1;
     let forecast: Forecast | undefined;
     if (rehearse) {
-      const trial = await searchQuality(async (q) => (await rehearse(q, scale)).map((size) => ({ size, value: undefined })), target, floor, high, lanes);
+      const trial = await searchQuality(async (q) => (await rehearse(q, scale)).map((size) => ({ size, value: undefined })), target, floor, high, trials);
       // A size that is far out of reach needs no full attempt.
       if (!trial.fits && mayShrink && round < 6 && trial.smallest.size > target * 1.3) {
         scale *= Math.min(0.85, Math.sqrt(target / trial.smallest.size) * 1.05);

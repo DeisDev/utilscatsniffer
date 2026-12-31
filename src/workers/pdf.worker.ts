@@ -277,45 +277,68 @@ const handlers = serve({
     const longest = Math.max(...doc.getPages().map((p) => Math.max(p.getWidth(), p.getHeight())));
     let round = 0;
 
-    const attempt = async (quality: number, scale: number) => {
+    type Replaced = [PDFRef, PDFRawStream][];
+    const shrink = async (qualities: number[], scale: number, trial = false) => {
       // A picture never needs more pixels than a full page at the chosen density.
       const limit = Math.max(64, (longest / 72) * options.dpi * scale);
-      const replaced: [PDFRef, PDFObject][] = [];
-      const made = await runAll('shrinkPicture', pictures.length, (i) => [pictures[i]!.source, limit, quality], {
+      const made = await runAll('shrinkPicture', pictures.length, (i) => [pictures[i]!.source, limit, qualities, trial], {
         lanes,
         onDone: (done) => {
           const share = done / pictures.length;
           context.progress(options.mode === 'size' ? 1 - 0.75 ** (round + share) : share);
         },
       });
-      for (const [i, picture] of pictures.entries()) {
+      round++;
+      return made;
+    };
+    const attempt = async (quality: number, scale: number): Promise<Replaced> => {
+      const made = await shrink([quality], scale);
+      return pictures.flatMap((picture, i): Replaced => {
         const small = made[i];
-        if (!small || small.jpeg.length >= picture.size) continue;
+        const jpeg = small?.jpegs[0];
+        if (!small || !jpeg || jpeg.length >= picture.size) return [];
         const dict = picture.dict.clone(doc.context);
         dict.set(PDFName.of('Width'), PDFNumber.of(small.width));
         dict.set(PDFName.of('Height'), PDFNumber.of(small.height));
         dict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
         dict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
-        dict.set(PDFName.of('Length'), PDFNumber.of(small.jpeg.length));
+        dict.set(PDFName.of('Length'), PDFNumber.of(jpeg.length));
         dict.delete(PDFName.of('DecodeParms'));
-        replaced.push([picture.ref, PDFRawStream.of(dict, small.jpeg)]);
-      }
-      round++;
-      const originals = replaced.map(([ref]) => [ref, doc.context.lookup(ref)!] as const);
+        return [[picture.ref, PDFRawStream.of(dict, jpeg)]];
+      });
+    };
+    const save = async (replaced: Replaced) => {
       for (const [ref, stream] of replaced) doc.context.assign(ref, stream);
-      const bytes = await doc.save({ useObjectStreams: true });
-      // Put the originals back so the next attempt starts from full quality.
-      for (const [ref, stream] of originals) doc.context.assign(ref, stream);
-      return { size: bytes.length, value: bytes };
+      return doc.save({ useObjectStreams: true });
     };
 
     let bytes: Uint8Array;
     let fits = true;
     if (options.mode === 'size') {
-      const best = await fitSize(inTurn(attempt), options.target * 1e6, { low: 35, high: 90, mayShrink: pictures.length > 0 });
-      ({ fits, value: bytes } = best);
+      const sizes = new Map(pictures.map(({ ref, size }) => [ref, size]));
+      // Only the pictures change, so the size of the rest is measured once.
+      const rest = (await doc.save({ useObjectStreams: true })).length;
+      const sizeOf = (replaced: Replaced) => replaced.reduce((sum, [ref, stream]) => sum + stream.getContentsSize() - sizes.get(ref)! + 16, rest);
+      const target = options.target * 1e6;
+      const encode = async (quality: number, scale: number) => {
+        const value = await attempt(quality, scale);
+        return { size: sizeOf(value), value };
+      };
+      // Writing whole pictures takes most of the time, so samples of them show which quality to start with.
+      const rehearse = async (qualities: number[], scale: number) => {
+        const made = await shrink(qualities, scale, true);
+        return qualities.map((_, at) =>
+          pictures.reduce((sum, { size }, i) => {
+            const small = made[i];
+            return small ? sum + Math.min(0, small.jpegs[at]!.length / small.share - size) : sum;
+          }, rest),
+        );
+      };
+      const best = await fitSize(inTurn(encode), target, { low: 35, high: 90, mayShrink: pictures.length > 0, trials: 3, rehearse: pictures.length ? rehearse : undefined });
+      bytes = await save(best.value);
+      fits = bytes.length <= target;
     } else {
-      ({ value: bytes } = await attempt(options.quality, 1));
+      bytes = await save(await attempt(options.quality, 1));
     }
     // Already compact files can grow slightly; the original is the better result.
     const unchanged = bytes.length >= file.size;

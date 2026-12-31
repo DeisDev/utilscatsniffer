@@ -14,6 +14,7 @@ import { runAll } from './crew';
 import { animate, animationFrom, blobsAsFrames, rawFrames, type Frames } from './animate';
 import { bytesOf, decodeStill, loadRust, pixels, type Pixels } from './decode';
 import { encodeStill, optimizePng } from './encode';
+import { sample } from './picture';
 import { measure, reserveAnimation, reserveStill, showsJxl, type Measured } from './measure';
 
 /** The last source stays decoded, because changing settings re-encodes it. */
@@ -169,28 +170,6 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     result.resultPreview = await preview(format === 'jxl' ? await decodeStill(result.blob, 'a.jxl') : await at(1));
   }
   return result;
-}
-
-/** Squares from all over a picture, joined into one about a ninth of its size. */
-function sample(image: Pixels): { image: Pixels; share: number } {
-  const side = 256;
-  const [columns, rows] = [Math.floor(image.width / side), Math.floor(image.height / side)];
-  if (columns < 3 || rows < 3) return { image, share: 1 };
-  const [across, down] = [Math.floor(columns / 3), Math.floor(rows / 3)];
-  const out = new ImageData(across * side, down * side);
-  const from = new Uint32Array(image.data.buffer, image.data.byteOffset, image.width * image.height);
-  const to = new Uint32Array(out.data.buffer);
-  for (let y = 0; y < out.height; y++) {
-    const row = Math.floor(y / side);
-    for (let column = 0; column < across; column++) {
-      // The offsets move along, so columns and rows of the picture do not line up with the squares.
-      const left = (column * 3 + ((row + column) % 3)) * side;
-      const top = (row * 3 + (column % 3)) * side;
-      const start = (top + (y % side)) * image.width + left;
-      to.set(from.subarray(start, start + side), y * out.width + column * side);
-    }
-  }
-  return { image: out, share: (out.width * out.height) / (image.width * image.height) };
 }
 
 async function preview(image: Pixels): Promise<Blob> {
