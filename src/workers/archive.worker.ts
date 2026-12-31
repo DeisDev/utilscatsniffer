@@ -38,18 +38,39 @@ type Method = 'deflate' | 'lzma2' | 'xz';
 /** Dictionary sizes of the LZMA levels. */
 const dictionaries: Record<number, number> = { 1: 1 << 20, 6: 8 << 20, 9: 64 << 20 };
 
+/**
+ * Asks for the memory to look back over the whole file, or as far as the level
+ * goes. A smaller dictionary compresses a bit less, but still works on phones.
+ */
+async function reserveDictionary(context: Context, level: number, total: number, cost: (dictionary: number) => number, kind: string): Promise<number> {
+  const most = dictionaries[level] ?? 64 << 20;
+  let dictionary = 64 << 10;
+  while (dictionary < Math.min(total, most)) dictionary *= 2;
+  for (; ; dictionary /= 2) {
+    try {
+      await context.reserve(cost(dictionary), kind);
+      return dictionary;
+    } catch (error) {
+      if (dictionary <= 1 << 20) throw error;
+    }
+  }
+}
+
 /** Splits files into blocks and compresses those side by side. */
 async function pack(context: Context, files: Blob[], method: Method, level: number, mayStore = false) {
-  const dictionary = method === 'deflate' ? 0 : (dictionaries[level] ?? 64 << 20);
   const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
   // LZMA matches never reach back over the start of a block, so bigger ones compress better.
   const share = Math.ceil(total / context.threads);
-  const size = method === 'deflate' ? 2 << 20 : Math.min(64 << 20, Math.max(4 << 20, dictionary, Math.min(dictionary * 2, share)));
+  const sizeFor = (dictionary: number) => (method === 'deflate' ? 2 << 20 : Math.min(64 << 20, Math.max(4 << 20, dictionary, Math.min(dictionary * 2, share))));
   // LZMA needs eleven times its dictionary.
-  const each = size * 2 + dictionary * 11;
+  const each = (dictionary: number) => sizeFor(dictionary) * 2 + dictionary * 11;
   const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.25e9;
-  const lanes = Math.max(1, Math.min(context.threads, 12, Math.floor(room / each), Math.ceil(total / (1 << 20))));
-  await context.reserve(100e6 + each * lanes, method);
+  const lanesFor = (dictionary: number) => Math.max(1, Math.min(context.threads, 12, Math.floor(room / each(dictionary)), Math.ceil(total / (1 << 20))));
+  const cost = (dictionary: number) => 100e6 + each(dictionary) * lanesFor(dictionary);
+  let dictionary = 0;
+  if (method === 'deflate') await context.reserve(cost(0), method);
+  else dictionary = await reserveDictionary(context, level, total, cost, method);
+  const size = sizeFor(dictionary);
 
   const blocks: { file: number; size: number }[] = [];
   /** Files whose first block did not get smaller, such as videos. The rest of them is not tried. */
@@ -70,10 +91,10 @@ async function pack(context: Context, files: Blob[], method: Method, level: numb
       const block = source.slice(from - history, from + size);
       from += block.size - history;
       blocks.push({ file, size: block.size - history });
-      return [block, method, dense.has(file) ? 0 : level, from >= source.size, history];
+      return [block, method, dense.has(file) ? 0 : level, from >= source.size, history, dictionary];
     },
     {
-      lanes,
+      lanes: lanesFor(dictionary),
       onDone: (_, result: Packed, index) => {
         const block = blocks[index]!;
         if (mayStore && result.data && result.data.size > block.size * 0.98) dense.add(block.file);
@@ -90,7 +111,7 @@ async function pack(context: Context, files: Blob[], method: Method, level: numb
     if (data) result.data.push(data);
     else result.whole = false;
   });
-  return made.map(({ crc, data, whole }, i) => ({ crc, data, smaller: whole && data.reduce((sum, blob) => sum + blob.size, 0) < files[i]!.size }));
+  return made.map(({ crc, data, whole }, i) => ({ crc, data, dictionary, smaller: whole && data.reduce((sum, blob) => sum + blob.size, 0) < files[i]!.size }));
 }
 
 /** Encrypted archives are written in one go. */
@@ -98,10 +119,12 @@ async function lock(context: Context, files: Entry[], options: ArchiveOptions): 
   const { ArchiveWriter } = await loadArchive();
   const parts = new Parts();
   const total = files.reduce((sum, { file }) => sum + file.size, 0) || 1;
+  let dictionary = 0;
   // A 7z file is written in memory.
-  await context.reserve(100e6 + (options.format === '7z' ? (dictionaries[options.level] ?? 64 << 20) * 11 + total * 1.5 : 0), 'lock');
+  if (options.format === '7z') dictionary = await reserveDictionary(context, options.level, total, (size) => 100e6 + size * 11 + total * 1.5, 'lock');
+  else await context.reserve(100e6, 'lock');
   let before = 0;
-  const writer = new ArchiveWriter(options.format, options.level, options.password, (bytes: Uint8Array) => parts.push(bytes));
+  const writer = new ArchiveWriter(options.format, options.level, dictionary, options.password, (bytes: Uint8Array) => parts.push(bytes));
   for (const { path, file } of files) {
     const d = new Date(file.lastModified);
     const date = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
@@ -128,7 +151,7 @@ const handlers = serve({
       const whole = new Blob(filled);
       const [[stream], crcs] = [await pack(context, [whole], 'lzma2', level), await pack(context, filled, 'deflate', 0)];
       const { crc32 } = await loadArchive();
-      return sevenZipFile(files, stream?.data ?? [], crcs.map(({ crc }) => crc), dictionaries[level] ?? 64 << 20, crc32);
+      return sevenZipFile(files, stream?.data ?? [], crcs.map(({ crc }) => crc), stream?.dictionary ?? 0, crc32);
     }
     const tar = tarFile(files);
     if (format === 'tar') return tar;

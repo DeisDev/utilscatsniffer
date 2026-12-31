@@ -113,9 +113,9 @@ pub struct ArchiveWriter(Kind);
 
 #[wasm_bindgen]
 impl ArchiveWriter {
-    /// `format`: zip or 7z. `level`: 0 to 9.
+    /// `format`: zip or 7z. `level`: 0 to 9. `dictionary` is for 7z.
     #[wasm_bindgen(constructor)]
-    pub fn new(format: &str, level: u32, password: &str, emit: Function) -> Result<ArchiveWriter, JsError> {
+    pub fn new(format: &str, level: u32, dictionary: u32, password: &str, emit: Function) -> Result<ArchiveWriter, JsError> {
         let sink = Sink::new(emit);
         Ok(ArchiveWriter(match format {
             "zip" => Kind::Zip {
@@ -127,7 +127,9 @@ impl ArchiveWriter {
                 let mut writer = SevenZip::new(Cursor::new(Vec::new())).map_err(err)?;
                 let mut methods: Vec<EncoderConfiguration> = Vec::new();
                 methods.push(AesEncoderOptions::new(password.into()).into());
-                methods.push(Lzma2Options::from_level(level).into());
+                let mut options = Lzma2Options::from_level(level);
+                options.set_dictionary_size(dictionary);
+                methods.push(options.into());
                 writer.set_content_methods(methods);
                 Kind::SevenZip { writer: Box::new(writer), sink }
             }
@@ -210,16 +212,22 @@ pub fn crc32_join(first: u32, second: u32, length: f64) -> u32 {
 
 /// Compresses a block into an XZ file of its own. Joined XZ files count as one.
 #[wasm_bindgen]
-pub fn xz_block(data: &[u8], level: u32) -> Result<Vec<u8>, JsError> {
-    let mut writer = XzWriter::new(Vec::new(), XzOptions::with_preset(level)).map_err(err)?;
+pub fn xz_block(data: &[u8], level: u32, dictionary: Option<u32>) -> Result<Vec<u8>, JsError> {
+    let mut options = XzOptions::with_preset(level);
+    if let Some(size) = dictionary {
+        options.lzma_options.dict_size = size;
+    }
+    let mut writer = XzWriter::new(Vec::new(), options).map_err(err)?;
     writer.write_all(data).map_err(err)?;
     writer.finish().map_err(err)
 }
 
 /// Compresses one block of a longer LZMA2 stream, for 7z.
 #[wasm_bindgen]
-pub fn lzma2_block(data: &[u8], level: u32, last: bool) -> Result<Vec<u8>, JsError> {
-    let mut writer = Lzma2Writer::new(Vec::new(), BlockOptions::with_preset(level));
+pub fn lzma2_block(data: &[u8], level: u32, dictionary: u32, last: bool) -> Result<Vec<u8>, JsError> {
+    let mut options = BlockOptions::with_preset(level);
+    options.lzma_options.dict_size = dictionary;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
     writer.write_all(data).map_err(err)?;
     let mut out = writer.finish().map_err(err)?;
     // A zero byte ends the stream.
