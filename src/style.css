@@ -230,7 +230,7 @@ a:hover {
 
   .site-nav ul {
     position: static;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(8, 1fr);
     inline-size: auto;
     margin: 0;
     padding: 0;
@@ -242,7 +242,7 @@ a:hover {
 
 @media (min-width: 100rem) {
   .site-nav ul {
-    grid-template-columns: repeat(14, auto);
+    grid-template-columns: repeat(16, auto);
   }
 }
 
@@ -607,6 +607,33 @@ progress::-webkit-progress-value {
 }
 
 progress::-moz-progress-bar {
+  background: repeating-linear-gradient(to right, var(--navy) 0 8px, transparent 8px 10px);
+}
+
+meter {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 1.125rem;
+  padding: 3px;
+  background: var(--paper);
+  box-shadow: var(--well);
+}
+
+meter::-webkit-meter-inner-element {
+  block-size: 100%;
+}
+
+meter::-webkit-meter-bar {
+  block-size: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+meter::-webkit-meter-optimum-value,
+meter::-moz-meter-bar {
+  border-radius: 0;
   background: repeating-linear-gradient(to right, var(--navy) 0 8px, transparent 8px 10px);
 }
 

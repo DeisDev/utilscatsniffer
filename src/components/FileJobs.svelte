@@ -1,7 +1,7 @@
 <script lang="ts" generics="R extends { blob: Blob }, O extends object, E">
   import { onMount, type Snippet } from 'svelte';
   import { zip } from '../lib/archive';
-  import { accept, filesFrom, save, toolFor, type Tool } from '../lib/files';
+  import { accept, belongs, filesFrom, save, toolFor, type Tool } from '../lib/files';
   import { receive, sendTo } from '../lib/handoff.svelte';
   import { formatBytes, formatChange, t } from '../lib/i18n';
   import type { Job, JobList } from '../lib/jobs.svelte';
@@ -57,7 +57,7 @@
     for (const file of files) {
       const home = toolFor(file);
       // Unknown names still get a chance, since names are often wrong.
-      if (!home || accepts.includes(home)) fitting.push(file);
+      if (!home || accepts.includes(home) || belongs(file, accepts)) fitting.push(file);
       else others.set(home, [...(others.get(home) ?? []), file]);
     }
     const [other] = others;
@@ -215,9 +215,7 @@
                   <button type="button" class="select" aria-pressed={job.id === list.selectedId} onclick={() => (list.selectedId = job.id)}>
                     {job.file.name}
                   </button>
-                  {#if problem}
-                    <span class="problem"><Icon name={job.status === 'error' ? 'exclamation' : 'error'} />{problem}</span>
-                  {:else if detail?.(job)}
+                  {#if !problem && detail?.(job)}
                     <span class="detail">{detail(job)}</span>
                   {/if}
                 </th>
@@ -245,6 +243,11 @@
                   >
                 </td>
               </tr>
+              {#if problem}
+                <tr class={['problem', { selected: job.id === list.selectedId }]} onclick={() => (list.selectedId = job.id)}>
+                  <td colspan="5"><span><Icon name={job.status === 'error' ? 'exclamation' : 'error'} />{problem}</span></td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>
@@ -373,7 +376,12 @@
     color: white;
   }
 
-  .problem,
+  .problem td {
+    padding-block-start: 0;
+    white-space: normal;
+  }
+
+  .problem span,
   .detail {
     display: flex;
     gap: .3rem;

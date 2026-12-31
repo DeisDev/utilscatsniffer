@@ -9,6 +9,8 @@ import { convertFont, fontDefaults, type FontOptions, type FontResult } from './
 import { JobList } from './jobs.svelte';
 import { convertOffice } from './office';
 import { officeDefaults, type OfficeFormat, type OfficeKind, type OfficeOptions, type OfficeResult } from './office-options';
+import { scan } from './scan';
+import { scanDefaults, type ScanOptions, type ScanResult } from './scan-options';
 import { convertSubtitles, subtitleDefaults, type SubtitleOptions, type SubtitleResult } from './subtitles';
 import { convertVideo, probeVideo } from './video';
 import { videoDefaults, type VideoOptions, type VideoResult } from './video-options';
@@ -40,6 +42,8 @@ export const subtitles = new JobList<SubtitleResult, SubtitleOptions>('subtitles
 );
 
 export const fonts = new JobList<FontResult, FontOptions>('fonts', fontDefaults, (job, options) => convertFont(job.file, options));
+
+export const scans = new JobList<ScanResult, ScanOptions>('scans', scanDefaults, (job, options, call) => scan(job.file, options, call));
 
 const videoDetails = new WeakMap<File, Promise<MediaDetails>>();
 

@@ -3,6 +3,7 @@
   import PdfArrange from './PdfArrange.svelte';
   import PdfCompress from './PdfCompress.svelte';
   import PdfPictures from './PdfPictures.svelte';
+  import PdfSign from './PdfSign.svelte';
   import Tabs from './Tabs.svelte';
 
   let tab = $state('arrange');
@@ -13,9 +14,10 @@
   bind:selected={tab}
   tabs={[
     { id: 'arrange', label: t('pdf.tabArrange') },
+    { id: 'sign', label: t('pdf.tabSign') },
     { id: 'compress', label: t('pdf.tabCompress') },
     { id: 'pictures', label: t('pdf.tabPictures') },
   ]}
 >
-  {#if tab === 'arrange'}<PdfArrange />{:else if tab === 'compress'}<PdfCompress />{:else}<PdfPictures />{/if}
+  {#if tab === 'arrange'}<PdfArrange />{:else if tab === 'sign'}<PdfSign />{:else if tab === 'compress'}<PdfCompress />{:else}<PdfPictures />{/if}
 </Tabs>

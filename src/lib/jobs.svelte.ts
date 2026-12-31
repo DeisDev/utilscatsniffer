@@ -10,7 +10,7 @@ export interface JobCall {
 
 export function explain(error: unknown): string {
   const key = `errors.${error instanceof CodedError ? error.code : ''}`;
-  if (error instanceof CodedError && has(key)) return t(key);
+  if (error instanceof CodedError && has(key)) return t(key, { detail: error.message });
   const detail = error instanceof Error ? error.message : String(error);
   if (/out of memory|allocation failed|memory access/i.test(detail)) return t('errors.memory');
   return t('errors.unknown', { detail });

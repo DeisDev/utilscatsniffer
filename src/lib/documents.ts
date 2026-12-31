@@ -8,7 +8,8 @@ const escape = (text: string) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', 
 /** Files that become HTML here. Everything else goes through LibreOffice first. */
 export const readsAsHtml = (extension: string) => /^(docx|docm|dotx|dotm|md|markdown|txt|text|html?|xhtml|epub|pdf)$/.test(extension);
 
-async function decode(file: Blob): Promise<string> {
+/** Text in the encodings that text files usually have. */
+export async function readText(file: Blob): Promise<string> {
   const bytes = await file.arrayBuffer();
   const [first, second] = new Uint8Array(bytes);
   if (first === 0xff && second === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
@@ -27,7 +28,7 @@ export async function readHtml(file: File, extension: string, password: string, 
     ({ value: html } = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() }, { styleMap: ['u => u', 'strike => s'] }));
   } else if (extension === 'md' || extension === 'markdown') {
     const { marked } = await import('marked');
-    html = await marked.parse(await decode(file));
+    html = await marked.parse(await readText(file));
   } else if (extension === 'epub') {
     html = await readEpub(file);
   } else if (extension === 'pdf') {
@@ -38,9 +39,9 @@ export async function readHtml(file: File, extension: string, password: string, 
       void pdf.loadingTask.destroy();
     }
   } else if (/^x?html?$/.test(extension)) {
-    html = await decode(file);
+    html = await readText(file);
   } else {
-    html = (await decode(file)).split(/\r?\n|\r/).map((line) => `<p>${escape(line) || '<br>'}</p>`).join('\n');
+    html = (await readText(file)).split(/\r?\n|\r/).map((line) => `<p>${escape(line) || '<br>'}</p>`).join('\n');
   }
   return clean(html);
 }

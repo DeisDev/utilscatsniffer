@@ -1,5 +1,6 @@
 import {
   degrees,
+  LineCapStyle,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -7,6 +8,10 @@ import {
   PDFNumber,
   PDFRawStream,
   PDFRef,
+  rgb,
+  StandardFonts,
+  type PDFImage,
+  type PDFPage,
   type PDFObject,
 } from '@cantoo/pdf-lib';
 import { CodedError, serve, type Context } from '../lib/rpc';
@@ -52,6 +57,39 @@ async function open(file: Blob, password?: string): Promise<PDFDocument> {
     throw new CodedError('decode', text);
   }
 }
+
+interface Placed {
+  page: number;
+  /** Place and size as shares of the page as it is shown, from its top left corner. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export type Stamp = Placed &
+  (
+    | { kind: 'ink'; path: string; boxWidth: number; thickness: number; color: string }
+    | { kind: 'text'; text: string; size: number; lineHeight: number; color: string }
+    | { kind: 'picture'; picture: Blob }
+  );
+
+/** Size of a page as it is shown, which may be turned, and where a point of it is in the file. */
+function shownPage(page: PDFPage) {
+  const { x, y, width, height } = page.getCropBox();
+  const angle = ((page.getRotation().angle % 360) + 360) % 360;
+  const turned = angle % 180 !== 0;
+  return {
+    width: turned ? height : width,
+    height: turned ? width : height,
+    rotate: degrees(angle),
+    at(across: number, down: number) {
+      const [a, b] = { 90: [down, across], 180: [1 - across, down], 270: [1 - down, 1 - across] }[angle] ?? [across, 1 - down];
+      return { x: x + a! * width, y: y + b! * height };
+    },
+  };
+}
+
+const color = (hex: string) => rgb(...([1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255) as [number, number, number]));
 
 const pdfBlob = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
 
@@ -171,6 +209,62 @@ const handlers = serve({
     }
     if (options.password) target.encrypt({ userPassword: options.password, ownerPassword: options.password });
     return pdfBlob(await target.save({ useObjectStreams: true }));
+  },
+
+  /** Lays invisible text over a scan, so it can be searched and copied. */
+  async addText(context: Context, file: File, isPdf: boolean, password: string | undefined, layers: (Uint8Array | undefined)[]): Promise<Blob> {
+    let doc: PDFDocument;
+    if (isPdf) {
+      await context.reserve(100e6 + file.size * 4, 'text');
+      doc = await open(file, password);
+    } else {
+      const { width, height } = await measure(file, file.name);
+      await context.reserve(100e6 + file.size * 3 + width * height * 35, 'text');
+      doc = await PDFDocument.create();
+      const picture = await embedPicture(doc, file);
+      const page = doc.addPage([picture.width * 0.75, picture.height * 0.75]);
+      page.drawImage(picture, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+    }
+    for (const [i, page] of doc.getPages().entries()) {
+      const layer = layers[i];
+      if (!layer) continue;
+      const [text] = await doc.embedPdf(layer);
+      const { at, width, height, rotate } = shownPage(page);
+      page.drawPage(text!, { ...at(0, 1), width, height, rotate });
+      context.progress((i + 1) / layers.length);
+    }
+    return pdfBlob(await doc.save({ useObjectStreams: true }));
+  },
+
+  /** Puts text, pictures and signatures on pages. */
+  async stamp(context: Context, file: Blob, password: string | undefined, stamps: Stamp[]): Promise<Blob> {
+    await context.reserve(100e6 + file.size * 4, 'stamp');
+    const doc = await open(file, password);
+    const helvetica = await doc.embedFont(StandardFonts.Helvetica);
+    const pictures = new Map<Blob, PDFImage>();
+    for (const stamp of stamps) {
+      const page = doc.getPage(stamp.page);
+      const shown = shownPage(page);
+      const [width, height] = [stamp.width * shown.width, stamp.height * shown.height];
+      const { rotate } = shown;
+      if (stamp.kind === 'ink') {
+        const scale = width / stamp.boxWidth;
+        page.drawSvgPath(stamp.path, { ...shown.at(stamp.x, stamp.y), scale, rotate, borderColor: color(stamp.color), borderWidth: stamp.thickness, borderLineCap: LineCapStyle.Round });
+      } else if (stamp.kind === 'text') {
+        const size = stamp.size * shown.height;
+        // The first line starts below the top by the height of its letters.
+        const lead = size * stamp.lineHeight;
+        for (const [i, line] of stamp.text.split('\n').entries()) {
+          const down = stamp.y + (lead * i + (lead - size) / 2 + size * 0.79) / shown.height;
+          page.drawText(line, { ...shown.at(stamp.x, down), size, font: helvetica, rotate, color: color(stamp.color) });
+        }
+      } else {
+        let image = pictures.get(stamp.picture);
+        if (!image) pictures.set(stamp.picture, (image = await embedPicture(doc, new File([stamp.picture], 'picture.png'))));
+        page.drawImage(image, { ...shown.at(stamp.x, stamp.y + stamp.height), width, height, rotate });
+      }
+    }
+    return pdfBlob(await doc.save({ useObjectStreams: true }));
   },
 
   async compress(context: Context, file: File, password: string | undefined, options: CompressOptions) {

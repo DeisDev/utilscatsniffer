@@ -9,7 +9,7 @@ async function open(page: Page, tool: string, ...files: string[]) {
   await page.goto(`/${tool}`);
   // Tools listen for files once they are running.
   await expect(page.locator('astro-island[ssr]')).toHaveCount(0);
-  await choose(page, ...files);
+  if (files.length) await choose(page, ...files);
 }
 
 /** A large JPEG drawn by the browser, so no big file is kept with the tests. */
@@ -318,4 +318,94 @@ test('remembers archive settings but not the password', async ({ page }) => {
   await page.reload();
   await expect(page.getByLabel('Format', { exact: true })).toHaveValue('7z');
   await expect(page.getByLabel('Password (optional)')).toHaveValue('');
+});
+
+test('converts data and points at mistakes', async ({ page }) => {
+  await open(page, 'text');
+  await page.getByLabel('To', { exact: true }).selectOption('yaml');
+  await page.getByRole('textbox', { name: 'Your data' }).fill('{"name": "cat", "id": 12345678901234567890, "tags": ["a", "b"]}');
+  await expect(page.getByRole('textbox', { name: 'Result' })).toHaveValue('name: cat\nid: 12345678901234567890\ntags:\n  - a\n  - b\n');
+  await page.getByRole('textbox', { name: 'Your data' }).fill('{\n  "name": "cat",\n  oops\n}');
+  await expect(page.getByRole('alert')).toContainText('line 3');
+});
+
+test('shows what changed between two texts', async ({ page }) => {
+  await open(page, 'text#compare');
+  await page.getByRole('textbox', { name: 'Before' }).fill('one\ntwo\nthree');
+  await page.getByRole('textbox', { name: 'After' }).fill('one\n2\nthree\nfour');
+  await expect(page.getByRole('tabpanel').getByRole('status')).toHaveText('1 line removed, 2 lines added');
+});
+
+/** A picture of a few words, as a photo of a page would show them. */
+async function words(page: Page, text: string) {
+  const base64 = await page.evaluate(async (text) => {
+    const canvas = new OffscreenCanvas(1400, 400);
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = 'white';
+    context.fillRect(0, 0, 1400, 400);
+    context.fillStyle = 'black';
+    context.font = '64px serif';
+    context.fillText(text, 60, 200);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+    return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+  }, text);
+  return { name: 'words.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') };
+}
+
+test('reads text in a picture and makes a searchable PDF', async ({ page }) => {
+  await open(page, 'scans');
+  const sentence = 'The quick brown fox jumps over 42 dogs';
+  await choose(page, await words(page, sentence));
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Text' })).toHaveValue(sentence, { timeout: 60_000 });
+  await page.getByLabel('Format').selectOption('pdf');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save words.pdf');
+  await open(page, 'text#compare');
+  await choose(page, { name: 'words.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('textbox', { name: 'Before' })).toHaveValue(/quick brown fox/);
+});
+
+test('puts text on a PDF page', async ({ page }) => {
+  await open(page, 'pdf', fixture('picture.png'));
+  const { path } = await download(page, 'Save as one PDF');
+  await open(page, 'pdf#sign');
+  await expect(page.getByRole('tab', { name: 'Fill and sign' })).toHaveAttribute('aria-selected', 'true');
+  await choose(page, path);
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Text' }).fill('Agreed by the cat');
+  const { bytes } = await download(page, 'Save');
+  await open(page, 'text#compare');
+  await choose(page, { name: 'signed.pdf', mimeType: 'application/pdf', buffer: bytes });
+  await expect(page.getByRole('textbox', { name: 'Before' })).toHaveValue(/Agreed by the cat/);
+});
+
+for (const [tool, file, format, start] of [
+  ['audio', 'tone.ogg', 'wav', 'RIFF'],
+  ['video', 'clip.mp4', 'mp4', 'ftyp'],
+] as const) {
+  test(`joins two ${tool} files`, async ({ page }) => {
+    const length = () => page.locator(`${tool}`).evaluate((player: HTMLMediaElement) => player.duration);
+    await open(page, tool, fixture(file));
+    await expect.poll(length).toBeGreaterThan(0);
+    const single = await length();
+    await open(page, `${tool}#join`, fixture(file), fixture(file));
+    await page.getByLabel('Format').selectOption(format);
+    await page.getByRole('button', { name: 'Join files' }).click();
+    await expect.poll(length, { timeout: 60_000 }).toBeGreaterThan(single * 1.9);
+    expect(await length()).toBeLessThan(single * 2.1);
+    const { bytes } = await download(page, 'Save');
+    expect(bytes.subarray(0, 12).toString('latin1')).toContain(start);
+  });
+}
+
+test('records sound and converts it', async ({ page }) => {
+  await open(page, 'audio#record');
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await expect(page.getByRole('timer')).toContainText('0:02');
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await page.getByRole('button', { name: 'Convert or trim' }).click();
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save recording.mp3');
+  expect(bytes.length).toBeGreaterThan(20_000);
 });

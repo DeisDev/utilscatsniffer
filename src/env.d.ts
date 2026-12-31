@@ -9,6 +9,11 @@ declare module '*.wasm?url' {
   export default url;
 }
 
+declare module 'tesseract.js-core/*.js?url' {
+  const url: string;
+  export default url;
+}
+
 // These packages expose their files without an extension.
 declare module '@ffmpeg/core?url' {
   const url: string;

@@ -32,7 +32,7 @@ export function unique(name: string, used: Set<string>): string {
   return candidate;
 }
 
-export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'documents' | 'slides' | 'sheets' | 'subtitles' | 'fonts' | 'codes' | 'archives' | 'checksums';
+export type Tool = 'images' | 'gif' | 'audio' | 'video' | 'pdf' | 'documents' | 'slides' | 'sheets' | 'scans' | 'text' | 'subtitles' | 'fonts' | 'codes' | 'archives' | 'checksums';
 
 const extensions: Partial<Record<Tool, string>> = {
   images: 'png apng jpg jpeg jfif jpe webp avif heic heif jxl svg bmp dib ico tif tiff tga qoi pnm pbm pgm ppm pam hdr exr dds ff',
@@ -42,6 +42,8 @@ const extensions: Partial<Record<Tool, string>> = {
   pdf: 'pdf',
   documents: 'docx docm dotx dotm doc dot odt ott fodt rtf txt text md markdown html htm xhtml epub wps gdoc',
   slides: 'pptx pptm ppsx ppsm potx potm ppt pps pot odp otp fodp gslides',
+  // Before the sheets, which also take JSON.
+  text: 'json jsonl ndjson yaml yml toml xml',
   sheets: 'xlsx xlsm xltx xltm xlsb xls xlt ods ots fods csv tsv tab json gsheet',
   subtitles: 'srt vtt ass ssa sbv lrc',
   fonts: 'ttf otf woff woff2',
@@ -49,18 +51,21 @@ const extensions: Partial<Record<Tool, string>> = {
   checksums: 'md5 sha1 sha224 sha256 sha384 sha512 sha3 blake2 b2sum blake3 b3sum xxh64 sfv crc32 sum',
 };
 
+const lists = (tool: Tool, ext: string) => !!ext && ` ${extensions[tool] ?? ''} `.includes(` ${ext} `);
+
 /** The tool that opens a file, judged by its name and then by its type. */
 export function toolFor(file: File): Tool | undefined {
   const ext = extension(file.name);
-  for (const [tool, list] of Object.entries(extensions)) {
-    if (ext && ` ${list} `.includes(` ${ext} `)) return tool as Tool;
-  }
+  for (const tool of Object.keys(extensions) as Tool[]) if (lists(tool, ext)) return tool;
   if (file.type === 'image/gif') return 'gif';
   if (file.type === 'application/pdf') return 'pdf';
   const kind = file.type.split('/')[0];
   if (kind === 'image') return 'images';
   return kind === 'audio' || kind === 'video' ? kind : undefined;
 }
+
+/** Whether one of these tools opens the file. Several tools share some kinds. */
+export const belongs = (file: File, tools: Tool[]) => tools.some((tool) => lists(tool, extension(file.name)));
 
 /** Value for a file input's `accept`. */
 export function accept(...tools: Tool[]): string {

@@ -7,6 +7,7 @@
   import Compare from './Compare.svelte';
   import FileJobs from './FileJobs.svelte';
   import Goal from './Goal.svelte';
+  import PhotoDetails from './PhotoDetails.svelte';
   import ResizeFields from './ResizeFields.svelte';
   import Slider from './Slider.svelte';
 
@@ -46,6 +47,7 @@
       width={job.result?.width ?? 0}
       height={job.result?.height ?? 0}
     />
+    <PhotoDetails file={job.file} kept={o.keepExif && (!job.result || exifFormats.includes(job.result.format))} />
   {/snippet}
   {#snippet options()}
     <fieldset>

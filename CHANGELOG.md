@@ -9,10 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Convert, resize and compress images, with a quality or a file size to aim for.
 - Compress GIFs, and make them from videos or pictures.
 - Pick a ready-made size limit for Steam Workshop icons and screenshots.
-- Convert audio, and trim it or change its volume, sample rate and bit depth.
-- Convert, trim and compress video.
-- Merge, split, rotate, compress and lock PDFs, and turn pages into pictures.
+- Convert, trim, join and record audio, and change its volume, sample rate and bit depth.
+- Convert, trim, compress and join video, and record the screen or camera.
+- Merge, split, rotate, sign, fill in, compress and lock PDFs, and turn pages into pictures.
+- See what camera and location details a photo holds.
 - Convert documents, slides and spreadsheets, including those from Google.
+- Convert data between JSON, YAML, TOML, XML and CSV.
+- Compare two texts.
+- Get the text out of pictures and scans, and make scanned PDFs searchable.
 - Convert subtitles and fix their timing.
 - Convert fonts for websites and back.
 - Make and read QR codes and barcodes.
