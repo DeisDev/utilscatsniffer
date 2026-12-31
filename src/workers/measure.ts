@@ -150,6 +150,12 @@ function countFrames(bytes: Uint8Array, format: string): number {
 
 const pixels = (width: number, height: number) => width * height;
 
+/**
+ * Whether each step gets a helper that goes away afterwards. JPEG XL needs a lot of memory for writing and as
+ * much for reading, and WebAssembly never gives any back.
+ */
+export const inHelpers = (format: string, threads: number) => format === 'jxl' && threads === 1;
+
 /** Asks for the memory to turn one picture into another. Returns how many versions may be encoded at once. */
 export async function reserveStill(
   context: Context,
@@ -172,10 +178,10 @@ export async function reserveStill(
   const room = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 0.2e9;
   // A size search tries several qualities at the same time. Encoders with threads spread each one over the cores instead.
   const lanes = options.mode === 'size' && format !== 'avif' && !threaded ? Math.max(1, Math.min(6, context.threads, Math.floor(room / once))) : 1;
-  bytes += once * lanes;
   // Previews are PNG copies, and a JPEG XL result is decoded for its own.
   if (!shown(source.format)) bytes += from * 10;
-  if (!shown(format)) bytes += to * (format === 'jxl' ? 26 : 10);
+  if (inHelpers(format, context.threads)) bytes += Math.max(once + to * 4, shown(format) ? 0 : to * 36);
+  else bytes += once * lanes + (shown(format) ? 0 : to * (format === 'jxl' ? 26 : 10));
   await context.reserve(bytes, `${source.format}-${format}`);
   return lanes;
 }

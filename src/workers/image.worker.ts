@@ -10,12 +10,12 @@ import {
 } from '../lib/image-options';
 import { CodedError, serve, type Context } from '../lib/rpc';
 import { fitSize } from '../lib/target';
-import { runAll } from './crew';
+import { dismiss, runAll } from './crew';
 import { animate, animationFrom, blobsAsFrames, rawFrames, type Frames } from './animate';
 import { bytesOf, decodeStill, loadRust, pixels, type Pixels } from './decode';
 import { encodeStill, optimizePng } from './encode';
 import { sample } from './picture';
-import { measure, reserveAnimation, reserveStill, showsJxl, type Measured } from './measure';
+import { inHelpers, measure, reserveAnimation, reserveStill, showsJxl, type Measured } from './measure';
 
 /** The last source stays decoded, because changing settings re-encodes it. */
 let cache: { key: string; measured: Measured; image: Pixels } | undefined;
@@ -91,6 +91,13 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     };
   }
 
+  const apart = inHelpers(format, context.threads);
+  const encodeOne = async (image: Pixels, settings: ImageOptions): Promise<Uint8Array> => {
+    if (!apart) return encodeStill(image, format, settings, context.threads);
+    const [bytes] = await runAll('encode', 1, () => [image, format, settings], { lanes: 1, apart: true });
+    return bytes!;
+  };
+
   let made: Uint8Array;
   let quality: number | undefined;
   let final = { width, height };
@@ -104,7 +111,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
       const results =
         lanes > 1
           ? await runAll('encode', qualities.length, (i) => [image, format, settings(qualities[i]!)], { lanes, keep: true, onDone: step })
-          : [await encodeStill(image, format, settings(qualities[0]!), context.threads)];
+          : [await encodeOne(image, settings(qualities[0]!))];
       if (lanes === 1) step();
       return results.map((value) => ({ size: value.length, value: { bytes: value, width: image.width, height: image.height } }));
     };
@@ -138,7 +145,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     // Optimizing the file itself keeps 16-bit color and profiles.
     made = await optimizePng(new Uint8Array(await blob.arrayBuffer()), options.effort, context.threads);
   } else {
-    made = await encodeStill(await at(1), format, options, context.threads);
+    made = await encodeOne(await at(1), options);
   }
 
   if (kept) made = (await loadRust()).with_exif(made, format, kept);
@@ -167,8 +174,14 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
   const shown = (name: string) => viewable.includes(name) || (name === 'jxl' && jxl);
   if (!shown(sourceFormat)) result.sourcePreview = await preview(source);
   if (!shown(format)) {
-    result.resultPreview = await preview(format === 'jxl' ? await decodeStill(result.blob, 'a.jxl') : await at(1));
+    if (apart) {
+      dismiss();
+      [result.resultPreview] = await runAll('preview', 1, () => [result.blob, 'a.jxl'], { lanes: 1, apart: true });
+    } else {
+      result.resultPreview = await preview(format === 'jxl' ? await decodeStill(result.blob, 'a.jxl') : await at(1));
+    }
   }
+  if (apart) dismiss();
   return result;
 }
 

@@ -1,6 +1,6 @@
 /** Steps of a job that can run on any worker. */
 import type { packBlock } from './archive-wasm';
-import { loadRust, type Pixels } from './decode';
+import { bytesOf, decodeStill, loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
 import type { encodeMp3 } from './mp3';
 import type { encodeOgg } from './ogg';
@@ -44,6 +44,12 @@ export const tasks = {
   compressStrip: async (...args: Parameters<typeof compressStrip>) => (await import('./strips')).compressStrip(...args),
 
   encode: (image: Pixels, format: string, settings: Settings) => encodeStill(image, format, settings),
+
+  /** A PNG copy of a picture that the browser cannot show. */
+  async preview(picture: Blob, name: string): Promise<Blob> {
+    const image = await decodeStill(picture, name);
+    return new Blob([(await loadRust()).encode(bytesOf(image), image.width, image.height, 'png') as Uint8Array<ArrayBuffer>], { type: 'image/png' });
+  },
 
   /** Draws a frame with a palette, or with one of its own when that is empty. */
   async remap(frame: Uint8Array, width: number, height: number, palette: Uint8Array, colors: number, dither: number) {
