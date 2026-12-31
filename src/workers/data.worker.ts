@@ -26,12 +26,39 @@ function readJson(text: string, exact: boolean): unknown {
       if (exact && rawJSON) return rawJSON(source);
       return /^-?\d+$/.test(source) ? BigInt(source) : value;
     }) as (key: string, value: unknown) => unknown);
-  } catch (error) {
-    throw mistake(Number(/line (\d+)/.exec(String(error))?.[1]) || lineAt(text, /position (\d+)/.exec(String(error))?.[1]));
+  } catch {
+    throw mistake(brokenLine(text));
   }
 }
 
-const lineAt = (text: string, position?: string) => (position === undefined ? undefined : text.slice(0, Number(position)).split('\n').length);
+/** The line where JSON stops making sense. Not every browser tells. */
+function brokenLine(text: string): number {
+  const token = /\s*(?:([{}[\],:])|("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-f]{4}))*")|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?|true|false|null)/iy;
+  const open: string[] = [];
+  let want: 'value' | 'key' | 'colon' | 'next' = 'value';
+  /** Right after an opening bracket, which may close again at once. */
+  let fresh = false;
+  let end = 0;
+  for (let match = token.exec(text); match; match = token.exec(text)) {
+    const [, sign, string] = match;
+    const inside = open.at(-1);
+    if (sign === '}' || sign === ']') {
+      if (inside !== (sign === '}' ? '{' : '[') || (want !== 'next' && !fresh)) break;
+      open.pop();
+      want = 'next';
+    } else if (want === 'value' && (sign === '{' || sign === '[')) {
+      open.push(sign);
+      want = sign === '{' ? 'key' : 'value';
+    } else if (want === 'value' && !sign) want = 'next';
+    else if (want === 'key' && string) want = 'colon';
+    else if (want === 'colon' && sign === ':') want = 'value';
+    else if (want === 'next' && sign === ',' && inside) want = inside === '{' ? 'key' : 'value';
+    else break;
+    fresh = sign === '{' || sign === '[';
+    end = token.lastIndex;
+  }
+  return (text.slice(0, end) + /^\s*/.exec(text.slice(end))![0]).split('\n').length;
+}
 
 const readLines = (text: string, exact: boolean) =>
   text.split(/\r?\n/).flatMap((line, i) => {
