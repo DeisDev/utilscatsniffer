@@ -68,6 +68,8 @@ const pages = [
     <script>
       import { isolate } from '../lib/isolation';
       if (import.meta.env.PROD) void isolate();
+      // Turning a tablet makes room for all links, and an open menu would cover the page.
+      matchMedia('(min-width: 56.01rem)').addEventListener('change', () => document.querySelector<HTMLElement>('#site-menu:popover-open')?.hidePopover());
     </script>
   </body>
 </html>
