@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { rename } from '../lib/files';
+  import { rename, type Tool } from '../lib/files';
   import { t } from '../lib/i18n';
   import type { ImageResult } from '../lib/image-options';
   import type { Job } from '../lib/jobs.svelte';
-  import { gifs as list } from '../lib/lists';
+  import { clips, gifs as list } from '../lib/lists';
   import AnimationFields from './AnimationFields.svelte';
   import Compare from './Compare.svelte';
   import FileJobs from './FileJobs.svelte';
@@ -15,6 +15,14 @@
   let auto = $state(true);
 
   const nameFor = (job: Job<ImageResult, undefined>) => rename(job.file.name, job.result?.format ?? 'gif');
+
+  /** Videos have a tab of their own here. */
+  function elsewhere(tool: Tool, files: File[]) {
+    if (tool !== 'video') return false;
+    clips.add(files);
+    tab = 'video';
+    return true;
+  }
 
   function detail({ result }: Job<ImageResult, undefined>) {
     if (!result) return undefined;
@@ -32,7 +40,7 @@
   ]}
 >
   {#if tab === 'compress'}
-    <FileJobs tool="gif" {list} accepts={['gif', 'images']} bind:auto {nameFor} {detail} warning={({ result }) => (result?.fits ? undefined : t('options.missed'))}>
+    <FileJobs tool="gif" {list} accepts={['gif', 'images']} bind:auto {nameFor} {detail} {elsewhere} warning={({ result }) => (result?.fits ? undefined : t('options.missed'))}>
       {#snippet preview(job)}
         <Compare name={job.file.name} original={job.file} result={job.result?.blob} width={job.result?.width ?? 0} height={job.result?.height ?? 0} />
       {/snippet}

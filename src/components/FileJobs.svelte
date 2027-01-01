@@ -23,10 +23,12 @@
     options: Snippet;
     /** Off when a different size says nothing, because the format is another one. */
     comparable?: boolean;
+    /** Takes files of another tool when this page has a place for them, and says whether it did. */
+    elsewhere?: (tool: Tool, files: File[]) => boolean;
     /** Another way to add files. */
     extra?: Snippet;
   }
-  let { tool, list, accepts, nameFor, auto = $bindable(), detail, warning, preview, options, comparable = true, extra }: Props = $props();
+  let { tool, list, accepts, nameFor, auto = $bindable(), detail, warning, preview, options, comparable = true, elsewhere, extra }: Props = $props();
 
   let input: HTMLInputElement;
   let dragging = $state(false);
@@ -61,7 +63,7 @@
       else others.set(home, [...(others.get(home) ?? []), file]);
     }
     const [other] = others;
-    misplaced = other && { tool: other[0], files: other[1] };
+    misplaced = other && !elsewhere?.(other[0], other[1]) ? { tool: other[0], files: other[1] } : undefined;
     if (fitting.length) list.add(fitting);
   }
 
