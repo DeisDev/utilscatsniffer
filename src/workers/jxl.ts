@@ -42,9 +42,9 @@ const efforts = { fast: 3, balanced: 5, small: 7 };
 
 /** Bytes per pixel that the threaded encoder takes. Nothing when the small one is better or the only one that fits. */
 export function threadedCost(pixels: number, { lossless, effort }: Choice, threads: number): number | undefined {
-  // Threads hardly speed up lossless files, and those come out larger.
-  if (threads < 2 || !crossOriginIsolated || safari || (lossless && effort !== 'fast')) return undefined;
-  const cost = lossless || effort === 'small' ? 107 : 72;
+  // Threads hardly speed up lossless files. They save 3% there for three times the memory, and 5 to 16% at the highest effort.
+  if (threads < 2 || !crossOriginIsolated || safari || (lossless && effort === 'balanced')) return undefined;
+  const cost = lossless && effort === 'small' ? 120 : lossless || effort === 'small' ? 107 : 72;
   // The module cannot have more than 2 GB.
   return pixels * cost < 1.9e9 ? cost : undefined;
 }
