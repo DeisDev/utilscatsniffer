@@ -168,7 +168,7 @@ async function prefersBrowser(options: VideoOptions, { width, height, fps, durat
     width,
     height,
     quality: new Quality({ bitrate }),
-    hardwareAcceleration: webm ? 'no-preference' : 'prefer-hardware',
+    hardwareAcceleration: 'no-preference',
   });
 }
 

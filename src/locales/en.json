@@ -395,7 +395,7 @@
     "copyHint": "Changes only the container. Instant and lossless, but not every video fits every format.",
     "engine": "Encoder",
     "engineAuto": "Automatic",
-    "engineAutoHint": "Uses your graphics card for long videos, if it can do them well.",
+    "engineAutoHint": "Uses the fast encoder for long videos, if it can do them well.",
     "engineBest": "Best quality (processor)",
     "engineFast": "Fastest (graphics card)",
     "engineHint": "The fast encoder makes larger or slightly rougher files.",
