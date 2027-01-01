@@ -3,13 +3,13 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { ScanWorker } from '../workers/scan.worker';
 import { extension } from './files';
 import type { JobCall } from './jobs.svelte';
-import { mobile } from './memory';
+import { budget, mobile } from './memory';
 import { canvasBlob, drawPage, openPdf, pdfPool } from './pdf';
 import { CodedError, Pool } from './rpc';
 import type { Language, ScanOptions, ScanResult } from './scan-options';
 
 /** Each reader keeps its own copy of the language, so there are fewer than cores. */
-const readers = typeof navigator === 'undefined' || mobile ? 1 : Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+const readers = typeof navigator === 'undefined' ? 1 : mobile ? (budget.total > 1.1e9 ? 2 : 1) : Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
 const pool = new Pool<ScanWorker>(() => new Worker(new URL('../workers/scan.worker.ts', import.meta.url), { type: 'module' }), readers);
 
 interface PageText {

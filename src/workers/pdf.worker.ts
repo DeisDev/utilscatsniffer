@@ -270,22 +270,24 @@ const handlers = serve({
   async compress(context: Context, file: File, password: string | undefined, options: CompressOptions) {
     const doc = await open(file, password);
     const pictures = findPictures(doc);
-    const each = Math.max(1, ...pictures.map(({ pixels }) => pixels)) * 35;
-    const rest = 100e6 + file.size * 4;
-    const room = Math.min(context.memory * 0.7, context.memory - rest);
-    const lanes = Math.max(1, Math.min(context.lanes, Math.floor(room / each)));
-    await context.reserve(rest + each * lanes, 'compress');
     const longest = Math.max(...doc.getPages().map((p) => Math.max(p.getWidth(), p.getHeight())));
+    // A picture is read at its full size, and written with the pixels that fit the page.
+    const largest = Math.max(1, ...pictures.map(({ pixels }) => pixels));
+    const each = largest * 14 + Math.min(largest, ((longest / 72) * options.dpi) ** 2) * 30;
+    const rest = 100e6 + file.size * 2;
+    const room = Math.min(context.memory * 0.7, context.memory - rest);
+    const lanes = Math.max(1, Math.min(context.lanes, 8, Math.floor(room / each)));
+    await context.reserve(rest + each * lanes, 'compress');
     let round = 0;
 
     type Replaced = [PDFRef, PDFRawStream][];
-    const shrink = async (qualities: number[], scale: number, trial = false) => {
+    const shrink = async (qualities: number[], scale: number, trial = false, chosen = pictures) => {
       // A picture never needs more pixels than a full page at the chosen density.
       const limit = Math.max(64, (longest / 72) * options.dpi * scale);
-      const made = await runAll('shrinkPicture', pictures.length, (i) => [pictures[i]!.source, limit, qualities, trial], {
+      const made = await runAll('shrinkPicture', chosen.length, (i) => [chosen[i]!.source, limit, qualities, trial], {
         lanes,
         onDone: (done) => {
-          const share = done / pictures.length;
+          const share = done / chosen.length;
           context.progress(options.mode === 'size' ? 1 - 0.75 ** (round + share) : share);
         },
       });
@@ -327,13 +329,13 @@ const handlers = serve({
       };
       // Writing whole pictures takes most of the time, so samples of them show which quality to start with.
       const rehearse = async (qualities: number[], scale: number) => {
-        const made = await shrink(qualities, scale, true);
-        return qualities.map((_, at) =>
-          pictures.reduce((sum, { size }, i) => {
-            const small = made[i];
-            return small ? sum + Math.min(0, small.jpegs[at]!.length / small.share - size) : sum;
-          }, rest),
-        );
+        // A few pictures stand for the others of a long document.
+        const step = Math.ceil(pictures.length / 12);
+        const some = pictures.filter((_, i) => i % step === 0);
+        const made = await shrink(qualities, scale, true, some);
+        const bytes = (list: Picture[]) => list.reduce((sum, { size }) => sum + size, 0);
+        const saved = qualities.map((_, at) => some.reduce((sum, { size }, i) => sum + Math.max(0, size - (made[i] ? made[i].jpegs[at]!.length / made[i].share : size)), 0));
+        return saved.map((value) => rest - value * (bytes(pictures) / bytes(some)));
       };
       const best = await fitSize(inTurn(encode), target, { low: 35, high: 90, mayShrink: pictures.length > 0, trials: 3, rehearse: pictures.length ? rehearse : undefined });
       bytes = await save(best.value);

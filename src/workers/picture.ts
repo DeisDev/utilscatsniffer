@@ -1,5 +1,6 @@
 import { bytesOf, decodeStill, loadRust, pixels, type Pixels } from './decode';
 import { encodeStill } from './encode';
+import { free } from './free';
 
 /** A picture as it is stored in a PDF. */
 export type PictureSource =
@@ -97,12 +98,16 @@ export async function shrinkPicture(source: PictureSource, limit: number, qualit
   if (shrink < 1) {
     const [width, height] = [Math.max(1, Math.round(image.width * shrink)), Math.max(1, Math.round(image.height * shrink))];
     const rust = await loadRust();
-    image = pixels(rust.resize(bytesOf(image), image.width, image.height, width, height, 'lanczos'), width, height);
+    const full = bytesOf(image);
+    image = pixels(rust.resize(full, image.width, image.height, width, height, 'lanczos'), width, height);
+    free(full);
   }
   const { width, height } = image;
+  const whole = image;
   let share = 1;
   if (trial) ({ image, share } = sample(image));
   const jpegs: Uint8Array[] = [];
   for (const quality of qualities) jpegs.push(await encodeStill(image, 'jpeg', { quality, lossless: false, effort: 'balanced', colors: 256, dither: 1, background: '#ffffff' }));
+  free(bytesOf(image), bytesOf(whole));
   return { jpegs, share, width, height };
 }
