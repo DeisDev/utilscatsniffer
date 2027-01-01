@@ -475,6 +475,24 @@ test('writes an old video with the fast encoder', async ({ page }) => {
   expect(made[2]).toBeCloseTo(2, 0);
 });
 
+test('keeps the colors of a video', async ({ page }) => {
+  await open(page, 'video', fixture('green.mp4'));
+  await page.locator('summary', { hasText: 'Advanced' }).click();
+  await page.getByLabel('Encoder', { exact: true }).selectOption('fast');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  await download(page, 'Save green.mp4');
+  const [red, green, blue] = await page.locator('video').last().evaluate(async (player: HTMLVideoElement) => {
+    player.currentTime = 0.5;
+    await new Promise((resolve) => player.addEventListener('seeked', resolve, { once: true }));
+    const context = new OffscreenCanvas(1, 1).getContext('2d')!;
+    context.drawImage(player, 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data;
+  });
+  expect(red).toBeLessThan(20);
+  expect(Math.abs(green! - 180)).toBeLessThan(20);
+  expect(blue).toBeLessThan(20);
+});
+
 test('draws subtitles into a video', async ({ page }) => {
   await open(page, 'video', fixture('clip.mp4'));
   const bottom = () =>
