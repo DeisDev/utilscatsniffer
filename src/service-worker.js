@@ -44,22 +44,37 @@ self.addEventListener('fetch', (event) => {
 
 async function cacheFirst(request, { pathname }) {
   const cache = await caches.open(cacheName);
-  const cached = await cache.match(pathname);
-  if (cached) return cached;
-  const response = isolated(await fetch(request));
-  if (response.ok) await cache.put(pathname, response.clone());
-  return response;
+  // Connections of phones drop now and then, and a tool cannot work with a part missing.
+  for (const wait of [100, 400, 1500]) {
+    const cached = await cache.match(pathname);
+    if (cached) return cached;
+    try {
+      return await keep(cache, pathname, await fetch(request));
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      // Safari fails the same request again, even when others get the file.
+      request = new Request(pathname, { cache: 'reload' });
+    }
+  }
+  return keep(cache, pathname, await fetch(request));
+}
+
+/** Stores a file on its way to the page. Without room for it the page still gets it. */
+async function keep(cache, pathname, response) {
+  const result = isolated(response);
+  if (result.ok) {
+    await cache.put(pathname, result.clone()).catch((error) => {
+      if (error.name !== 'QuotaExceededError') throw error;
+    });
+  }
+  return result;
 }
 
 /** The stored copy at once, and a new one for the next time. */
 async function refresh(event, { pathname }) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(pathname);
-  const fresh = fetch(event.request).then(async (response) => {
-    const result = isolated(response);
-    if (result.ok) await cache.put(pathname, result.clone());
-    return result;
-  });
+  const fresh = fetch(event.request).then((response) => keep(cache, pathname, response));
   if (!cached) return fresh;
   event.waitUntil(fresh.catch(() => {}));
   return cached;
@@ -69,11 +84,7 @@ async function refresh(event, { pathname }) {
 async function page(event, { pathname }) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(pathname);
-  const fresh = Promise.resolve(event.preloadResponse).then(async (preloaded) => {
-    const result = isolated(preloaded ?? (await fetch(event.request)));
-    if (result.ok) await cache.put(pathname, result.clone());
-    return result;
-  });
+  const fresh = Promise.resolve(event.preloadResponse).then(async (preloaded) => keep(cache, pathname, preloaded ?? (await fetch(event.request))));
   if (!cached) return fresh;
   event.waitUntil(fresh.catch(() => {}));
   const slow = new Promise((resolve) => setTimeout(resolve, 2500, cached));
