@@ -10,8 +10,9 @@ export async function isolate(): Promise<void> {
   if (crossOriginIsolated) sessionStorage.removeItem('reloaded');
   await workers.register('/sw.js');
   await workers.ready;
-  // Phones have too little memory for threads, so they gain nothing from a reload.
-  if (!crossOriginIsolated && !mobile && !touched()) reloadOnce();
+  // Phones have too little memory for threads, but old videos pass through shared memory there too.
+  const useful = !mobile || location.pathname.startsWith('/video');
+  if (!crossOriginIsolated && useful && !touched()) reloadOnce();
   else workers.controller?.postMessage('precache');
 }
 
