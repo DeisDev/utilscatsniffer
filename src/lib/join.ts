@@ -1,7 +1,7 @@
 /** Puts recordings one after the other. */
 import { audioPool, convertAudio, readable } from './audio';
 import { audioDefaults, audioExtension, type AudioFormat } from './audio-options';
-import { loadMedia } from './media';
+import { loadVideoMedia } from './media';
 import { mobile } from './memory';
 import { CodedError } from './rpc';
 import { scratch } from './scratch';
@@ -69,7 +69,7 @@ function wavHeader(size: number, rate: number, channels: number): Uint8Array<Arr
 
 /** The first video sets the size. The others are fitted into it, with black bars where they do not match. */
 export async function joinVideo(files: File[], format: Exclude<VideoFormat, 'webm'>, quality: number, call: VideoCall): Promise<Joined> {
-  const media = await loadMedia();
+  const media = await loadVideoMedia();
   const open = (file: Blob) => new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(file) });
   using first = open(files[0]!);
   const track = await first.getPrimaryVideoTrack();

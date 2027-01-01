@@ -1,5 +1,5 @@
 import type { MediaDetails } from './ffmpeg';
-import { loadMedia } from './media';
+import { loadVideoMedia } from './media';
 import { mobile, trackWork } from './memory';
 import { CodedError } from './rpc';
 import { scratch } from './scratch';
@@ -337,7 +337,7 @@ async function encodingFor(media: Media, options: VideoOptions, { width, height,
 async function encodeInBrowser(file: File, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   call.signal?.throwIfAborted();
   call.onProgress?.(0);
-  const media = await loadMedia();
+  const media = await loadVideoMedia();
   const { width, height } = planned;
   const webm = options.format === 'webm';
   const encoding = await encodingFor(media, options, planned);
@@ -377,7 +377,7 @@ async function withDecoder(file: File, details: MediaDetails, options: VideoOpti
   return turn(async () => {
     call.signal?.throwIfAborted();
     call.onProgress?.(0);
-    const [media, { decodeWithFfmpeg }] = await Promise.all([loadMedia(), import('./ffmpeg')]);
+    const [media, { decodeWithFfmpeg }] = await Promise.all([loadVideoMedia(), import('./ffmpeg')]);
     const { width, height, fps, duration } = planned;
     const webm = options.format === 'webm';
     const encoding = await encodingFor(media, options, planned);

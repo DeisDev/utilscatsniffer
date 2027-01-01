@@ -1,4 +1,5 @@
 /** Steps of a job that can run on any worker. */
+import type { encodeAacPiece } from './aac';
 import type { packBlock } from './archive-wasm';
 import { bytesOf, decodeStill, loadRust, type Pixels } from './decode';
 import { encodeStill, type Settings } from './encode';
@@ -36,6 +37,8 @@ export const tasks = {
   async opus(samples: Uint8Array, channels: number, bitrate: number, lead: boolean): Promise<Uint8Array> {
     return (await loadAudio()).opus_chunk(samples, channels, bitrate, lead);
   },
+
+  encodeAacPiece: async (...args: Parameters<typeof encodeAacPiece>) => (await import('./aac')).encodeAacPiece(...args),
 
   encodeMp3: async (...args: Parameters<typeof encodeMp3>) => (await import('./mp3')).encodeMp3(...args),
 
