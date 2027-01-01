@@ -21,7 +21,7 @@ export async function videoFrames(
   for (let time = Math.max(start, first); time < last - 1e-3; time += 1 / fps) times.push(time);
   // Only a size search or playing backwards needs a frame again.
   const keep = options.mode === 'size' || options.reverse;
-  await reserveAnimation(context, { width, height, frames: times.length }, keep ? 4 : 0, { format: options.format, resize: { ...options.resize, mode: 'none' } });
+  await reserveAnimation(context, { width, height, frames: times.length }, keep ? 4 : 0, { ...options, resize: { ...options.resize, mode: 'none' } }, { video: true });
 
   const canvases = new CanvasSink(track, { width, height, fit: 'fill', poolSize: 2 }).canvasesAtTimestamps([...times]);
   const images: Uint8Array[] = [];
@@ -58,6 +58,16 @@ export async function videoFrames(
       if (toWidth === width && toHeight === height) return data;
       const { loadRust } = await import('./decode');
       return (await loadRust()).resize(data, width, height, toWidth, toHeight, 'lanczos');
+    },
+    async samples(count) {
+      const wanted = Array.from({ length: Math.min(count, times.length) }, (_, i) => times[Math.floor((i * times.length) / Math.min(count, times.length))]!);
+      const found: Uint8Array[] = [];
+      for await (const result of new CanvasSink(track, { width, height, fit: 'fill', poolSize: 1 }).canvasesAtTimestamps(wanted)) {
+        if (!result) continue;
+        const canvas = result.canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+        found.push(new Uint8Array(canvas.getImageData(0, 0, width, height).data.buffer));
+      }
+      return found;
     },
     free() {
       images.length = 0;

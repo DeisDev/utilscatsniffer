@@ -3,7 +3,7 @@ import { CodedError, type Context } from '../lib/rpc';
 import { fitSize, inTurn } from '../lib/target';
 import { bytesOf, decodeStill, loadRust, pixels } from './decode';
 import { runAll, runWhile } from './crew';
-import { measure, reserveAnimation } from './measure';
+import { batchSize, inBatches, measure, paletteSamples, reserveAnimation } from './measure';
 
 /** A sequence of pictures of one size. Delays are in milliseconds. */
 export interface Frames {
@@ -12,6 +12,8 @@ export interface Frames {
   length: number;
   delays: number[];
   frame(index: number, width: number, height: number): Promise<Uint8Array>;
+  /** Frames from all over a video, which never has clear pixels. */
+  samples?(count: number): Promise<Uint8Array[]>;
   free(): void;
 }
 
@@ -54,7 +56,7 @@ export async function blobsAsFrames(
   // Photos may be stored sideways, so either side can become the width.
   const side = Math.max(...sizes.map((size) => Math.max(size.width, size.height)));
   const largest = Math.max(...sizes.map((size) => size.width * size.height));
-  await reserveAnimation(context, { width: side, height: side, frames: blobs.length }, 0, options, largest * 28);
+  await reserveAnimation(context, { width: side, height: side, frames: blobs.length }, 0, options, { extra: largest * 28 });
   let width = 0;
   let height = 0;
   for (const { blob, name } of blobs) {
@@ -87,15 +89,16 @@ export function rawFrames(raw: Blob, width: number, height: number, fps: number)
   const size = width * height * 4;
   const length = Math.floor(raw.size / size);
   if (!length) throw new CodedError('decode', 'no frames');
+  const read = async (index: number) => new Uint8Array(await raw.slice(index * size, (index + 1) * size).arrayBuffer());
   return {
     width,
     height,
     length,
     delays: Array.from({ length }, () => 1000 / fps),
     async frame(index, toWidth, toHeight) {
-      const data = new Uint8Array(await raw.slice(index * size, (index + 1) * size).arrayBuffer());
-      return scale(data, [width, height], [toWidth, toHeight]);
+      return scale(await read(index), [width, height], [toWidth, toHeight]);
     },
+    samples: (count) => Promise.all(Array.from({ length: Math.min(count, length) }, (_, i) => read(Math.floor((i * length) / Math.min(count, length))))),
     free() {},
   };
 }
@@ -178,6 +181,7 @@ export async function animate(
   // Phones only have a little to spare for helpers.
   const lanes = Math.max(1, Math.min(8, context.threads > 1 ? context.lanes : Math.min(context.lanes, Math.floor(200e6 / (20e6 + width * height * 30)))));
   let builder: { id: string; colors?: string; value: InstanceType<typeof rust.GifBuilder> } | undefined;
+  const long = !!frames.samples && inBatches(context, { width, height, length: frames.length }, options);
   let round = 0;
   const report = (value: number) => context.progress(options.mode === 'size' ? 1 - 0.8 ** (round + value) : value);
 
@@ -214,6 +218,40 @@ export async function animate(
       onDone: (done) => report(0.5 + (done / pieces) * 0.5),
     });
     return value.finish(packed);
+  }
+
+  /** Makes a GIF from a few frames at a time, and only keeps what they pack into. */
+  async function longGif(): Promise<Uint8Array> {
+    const { lossy, colors } = gifSettings(options.quality, options.colors);
+    let palette = new Uint8Array();
+    if (!options.framePalettes) {
+      const sampler = new rust.GifBuilder(width, height, 0);
+      for (const sample of await frames.samples!(paletteSamples)) sampler.add(sample, 1);
+      palette = sampler.palette(colors) as Uint8Array<ArrayBuffer>;
+      sampler.free();
+    }
+    const gif = new rust.GifBuilder(width, height, options.loops);
+    try {
+      const packed: Uint8Array[] = [];
+      let time = 0;
+      let done = 0;
+      for (let next = 0; next < steps.length; ) {
+        for (const { index, delay } of steps.slice(next, (next += batchSize(lanes)))) {
+          const start = Math.round(time);
+          time += delay;
+          gif.add(await frames.frame(index, width, height), Math.round(time) - start);
+        }
+        const made = await runAll('remap', gif.length - done, (i) => [gif.frame(done + i), width, height, palette.slice(), colors, options.dither], { lanes, give: true });
+        let pieces = packed.length;
+        for (const { palette, indices } of made) pieces = gif.settle(done++, palette, indices, lossy);
+        const first = packed.length;
+        packed.push(...(await runAll('pack', pieces - first, (i) => [gif.piece_pixels(first + i), gif.piece_palette(first + i), lossy], { lanes, give: true })));
+        report(Math.min(1, next / steps.length));
+      }
+      return gif.finish(packed);
+    } finally {
+      gif.free();
+    }
   }
 
   async function webp(w: number, h: number, quality: number): Promise<Uint8Array> {
@@ -255,7 +293,7 @@ export async function animate(
 
   const encode = async (quality: number, factor: number) => {
     const [w, h] = [Math.max(1, Math.round(width * factor)), Math.max(1, Math.round(height * factor))];
-    const bytes = await (options.format === 'gif' ? gif(w, h, quality) : webp(w, h, quality));
+    const bytes = await (long ? longGif() : options.format === 'gif' ? gif(w, h, quality) : webp(w, h, quality));
     round++;
     return { size: bytes.length, value: { bytes, width: w, height: h } };
   };

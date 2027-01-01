@@ -186,16 +186,29 @@ export async function reserveStill(
   return lanes;
 }
 
+/** Pictures that a shared palette is made from. */
+export const paletteSamples = 24;
+/** Frames worked on at once when a GIF is made in batches. */
+export const batchSize = (lanes: number) => lanes * 8;
+
+/** Whether all frames of a video would take too much memory at once. A size search needs them again and again. */
+export const inBatches = (context: Context, { width, height, length }: { width: number; height: number; length: number }, options: { format: string; mode: string; reverse: boolean }) =>
+  options.format === 'gif' && options.mode !== 'size' && !options.reverse && pixels(width, height) * length * 6 > context.memory * 0.5;
+
 /** Asks for the memory to encode an animation whose frames take `perPixel` bytes until then. */
 export async function reserveAnimation(
   context: Context,
   source: { width: number; height: number; frames: number },
   perPixel: number,
-  options: { format: string; resize: ResizeOptions },
-  extra = 0,
+  options: { format: string; mode: string; reverse: boolean; resize: ResizeOptions },
+  { extra = 0, video = false } = {},
 ) {
   const from = pixels(source.width, source.height);
   const to = pixels(...outputSize(source.width, source.height, options.resize));
+  if (video && inBatches(context, { width: source.width, height: source.height, length: source.frames }, options)) {
+    await context.reserve(base + extra + to * (source.frames * 0.7 + paletteSamples * 4 + batchSize(context.lanes) * 6 + context.lanes * 30), 'animation-long');
+    return;
+  }
   const frames = from * perPixel + to * (options.format === 'gif' ? 6 : 1);
   await context.reserve(base + extra + frames * source.frames + to * 30, `animation-${options.format}`);
 }

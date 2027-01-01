@@ -39,7 +39,7 @@ async function convert(context: Context, blob: Blob, name: string, key: string, 
     const { animationDefaults } = await import('../lib/image-options');
     const { mode, quality, target, mayShrink, resize } = options;
     cache = undefined;
-    await reserveAnimation(context, measured, 4, { format, resize }, blob.size * 2);
+    await reserveAnimation(context, measured, 4, { format, resize, mode: '', reverse: false }, { extra: blob.size * 2 });
     const animation = await animationFrom(blob, sourceFormat).catch((error) => {
       throw new CodedError('decode', String(error));
     });
@@ -246,7 +246,7 @@ const handlers = serve({
 
   async animation(context: Context, blob: Blob, name: string, key: string, options: AnimationOptions) {
     const measured = await measure(blob, name);
-    await reserveAnimation(context, measured, 4, options, blob.size * 2);
+    await reserveAnimation(context, measured, 4, options, { extra: blob.size * 2 });
     if (animationCache?.key !== key) {
       animationCache?.frames.free();
       animationCache = undefined;
@@ -272,7 +272,7 @@ const handlers = serve({
 
   async rawToAnimation(context: Context, raw: Blob, width: number, height: number, fps: number, options: AnimationOptions) {
     const frames = rawFrames(raw, width, height, fps);
-    await reserveAnimation(context, { width, height, frames: frames.length }, 0, options);
+    await reserveAnimation(context, { width, height, frames: frames.length }, 0, options, { video: true });
     return animate(context, frames, options);
   },
 

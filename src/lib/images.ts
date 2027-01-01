@@ -2,7 +2,7 @@ import type { ImageWorker } from '../workers/image.worker';
 import { zip } from './archive';
 import { extension } from './files';
 import { outputSize, type AnimationOptions, type ImageOptions, type ImageResult } from './image-options';
-import { budget } from './memory';
+import { budget, mobile } from './memory';
 import { CodedError, cores, Pool, type CallOptions } from './rpc';
 
 export const imagePool = new Pool<ImageWorker>(
@@ -121,19 +121,29 @@ export async function videoToAnimation(
   const details = await probeWithFfmpeg(file, file.name, call.signal);
   const [width, height] = outputSize(details.width, details.height, options.resize);
   const length = (range.end || details.duration) - range.start;
-  const { blob } = await runFfmpeg({
-    signal: call.signal,
-    onLoading: call.onLoading,
-    onProgress: (value) => call.onProgress?.(value * 0.5),
-    input: file,
-    name: file.name,
-    passes: [['-ss', String(range.start), '-i', 'INPUT', '-t', String(length), '-an', '-vf', `fps=${fps},scale=${width}:${height}`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'frames.raw']],
-    output: 'frames.raw',
-    duration: length,
-    // The unpacked frames are copied once.
-    memory: 250e6 + width * height * 4 * fps * length * 2,
-  });
-  return imagePool.call('rawToAnimation', [blob, width, height, fps, { ...options, resize: { ...options.resize, mode: 'none' } }], {
+  const size = width * height * 4;
+  const count = Math.max(1, Math.ceil(length * fps));
+  // Unpacked frames are big, so they move out of ffmpeg's memory a few at a time.
+  const some = Math.max(1, Math.floor((mobile ? 64e6 : 400e6) / size));
+  const parts: Blob[] = [];
+  for (let from = 0; from < count; from += some) {
+    const { blob } = await runFfmpeg({
+      signal: call.signal,
+      onLoading: call.onLoading,
+      onProgress: (value) => call.onProgress?.((0.5 * Math.min(count, from + some * value)) / count),
+      input: file,
+      name: file.name,
+      passes: [['-ss', String(range.start + from / fps), '-i', 'INPUT', '-an', '-vf', `fps=${fps},scale=${width}:${height}`, '-frames:v', String(Math.min(some, count - from)), '-pix_fmt', 'rgba', '-f', 'rawvideo', 'frames.raw']],
+      output: 'frames.raw',
+      duration: some / fps,
+      // They are copied once.
+      memory: 250e6 + size * Math.min(some, count) * 2,
+    });
+    // The video can end a little early.
+    if (!blob.size) break;
+    parts.push(blob);
+  }
+  return imagePool.call('rawToAnimation', [new Blob(parts), width, height, fps, { ...options, resize: { ...options.resize, mode: 'none' } }], {
     ...call,
     onProgress: (value) => call.onProgress?.(0.5 + value * 0.5),
   });

@@ -16,6 +16,9 @@ const PALETTE_SAMPLES: usize = 24;
 /// 2. `set_indices` for each frame
 /// 3. `plan`, which is repeated for every `lossy` level, and `gif_pack` for each piece
 /// 4. `finish`
+///
+/// Long videos would not fit in memory. They take `settle` for a few frames at a
+/// time in place of steps 2 and 3, which forgets each frame when it is done.
 #[wasm_bindgen]
 pub struct GifBuilder {
     width: usize,
@@ -29,6 +32,9 @@ pub struct GifBuilder {
     indices: Vec<Vec<u8>>,
     pieces: Vec<Piece>,
     redraw: bool,
+    /// What the pieces so far add up to.
+    shown: Vec<RGBA8>,
+    elapsed: u32,
 }
 
 /// The changed part of a frame.
@@ -59,6 +65,8 @@ impl GifBuilder {
             indices: Vec::new(),
             pieces: Vec::new(),
             redraw: false,
+            shown: Vec::new(),
+            elapsed: 0,
         })
     }
 
@@ -75,6 +83,13 @@ impl GifBuilder {
             .collect();
         if self.frames.last() == Some(&frame) {
             *self.delays.last_mut().unwrap() += delay;
+            // `settle` may have been there already.
+            if self.chosen.len() == self.frames.len()
+                && let Some(last) = self.pieces.last_mut()
+            {
+                self.elapsed += delay;
+                last.until = self.elapsed;
+            }
         } else {
             // Pixels can only be left alone between frames, never made clear again, so
             // animations that uncover their background redraw every frame from nothing.
@@ -131,36 +146,22 @@ impl GifBuilder {
     /// Finds what changes from frame to frame and returns the number of pieces.
     /// `lossy` 0 is exact; higher values up to 200 trade noise for size.
     pub fn plan(&mut self, lossy: u32) -> usize {
-        let tolerance = (lossy * 3) as i32;
-        let mut shown = vec![CLEAR; self.width * self.height];
-        let mut elapsed = 0;
         self.pieces.clear();
-        for (i, frame) in self.frames.iter().enumerate() {
-            let palette = self.chosen[i];
-            let clear = self.palettes[palette].len() as u8;
-            let mut indices = self.indices[i].clone();
-            for ((index, pixel), shown) in indices.iter_mut().zip(frame).zip(&mut shown) {
-                if pixel.a == 0 || !self.redraw && shown.a > 0 && distance(*pixel, *shown) <= tolerance {
-                    *index = clear;
-                } else {
-                    *shown = *pixel;
-                }
-            }
-            elapsed += self.delays[i];
-            let bounds = bounds(&indices, self.width, clear);
-            if bounds.is_none()
-                && !self.redraw
-                && let Some(last) = self.pieces.last_mut()
-            {
-                last.until = elapsed;
-                continue;
-            }
-            let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
-            let pixels = (y..y + h)
-                .flat_map(|row| &indices[row * self.width + x..row * self.width + x + w])
-                .copied()
-                .collect();
-            self.pieces.push(Piece { palette, bounds: (x, y, w, h), pixels, until: elapsed });
+        for i in 0..self.frames.len() {
+            let indices = self.indices[i].clone();
+            self.draw(i, indices, lossy);
+        }
+        self.pieces.len()
+    }
+
+    /// Takes the colors of a frame and adds its piece, when something changed.
+    /// Returns the number of pieces. Only for frames without clear pixels.
+    pub fn settle(&mut self, index: usize, palette: &[u8], indices: Vec<u8>, lossy: u32) -> usize {
+        self.set_indices(index, palette, Vec::new());
+        self.draw(index, indices, lossy);
+        // The newest frame stays to be compared with the next one.
+        if index > 0 {
+            self.frames[index - 1] = Vec::new();
         }
         self.pieces.len()
     }
@@ -182,6 +183,39 @@ impl GifBuilder {
 }
 
 impl GifBuilder {
+    fn draw(&mut self, i: usize, mut indices: Vec<u8>, lossy: u32) {
+        let tolerance = (lossy * 3) as i32;
+        if i == 0 {
+            self.shown = vec![CLEAR; self.width * self.height];
+            self.elapsed = 0;
+        }
+        let palette = self.chosen[i];
+        let clear = self.palettes[palette].len() as u8;
+        for ((index, pixel), shown) in indices.iter_mut().zip(&self.frames[i]).zip(&mut self.shown) {
+            if pixel.a == 0 || !self.redraw && shown.a > 0 && distance(*pixel, *shown) <= tolerance {
+                *index = clear;
+            } else {
+                *shown = *pixel;
+            }
+        }
+        self.elapsed += self.delays[i];
+        let until = self.elapsed;
+        let bounds = bounds(&indices, self.width, clear);
+        if bounds.is_none()
+            && !self.redraw
+            && let Some(last) = self.pieces.last_mut()
+        {
+            last.until = until;
+            return;
+        }
+        let (x, y, w, h) = bounds.unwrap_or((0, 0, 1, 1));
+        let pixels = (y..y + h)
+            .flat_map(|row| &indices[row * self.width + x..row * self.width + x + w])
+            .copied()
+            .collect();
+        self.pieces.push(Piece { palette, bounds: (x, y, w, h), pixels, until });
+    }
+
     fn write(&self, packed: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
         let shared = self.palettes.len() == 1;
         let mut out = b"GIF89a".to_vec();
@@ -602,6 +636,40 @@ mod tests {
                 assert!(worst < 40, "frame {i} is off by {worst}");
             }
         }
+    }
+
+    #[test]
+    fn batches_make_the_same_file() {
+        let mut frames: Vec<_> = (0..9).map(|i| picture(97, 50, i * 3)).collect();
+        frames.insert(4, frames[3].clone());
+        let mut builder = GifBuilder::new(97, 50, 0).ok().unwrap();
+        frames.iter().for_each(|frame| builder.add(frame, 70).ok().unwrap());
+        let palette = builder.palette(256).ok().unwrap();
+        let mut whole = GifBuilder::new(97, 50, 0).ok().unwrap();
+        let mut parts = GifBuilder::new(97, 50, 0).ok().unwrap();
+        let made = |builder: &GifBuilder, i| {
+            gif_remap(&builder.frame(i), 97, 50, &palette, 256, 0.0).ok().unwrap().into_indices()
+        };
+        let pack = |builder: &mut GifBuilder, i| {
+            gif_pack(&builder.piece_pixels(i), &builder.piece_palette(i), 20)
+        };
+        frames.iter().for_each(|frame| whole.add(frame, 70).ok().unwrap());
+        for i in 0..whole.length() {
+            let indices = made(&whole, i);
+            whole.set_indices(i, &palette, indices);
+        }
+        let expected: Vec<_> = (0..whole.plan(20)).map(|i| pack(&mut whole, i)).collect();
+        let (mut packed, mut done) = (Vec::new(), 0);
+        for batch in frames.chunks(4) {
+            batch.iter().for_each(|frame| parts.add(frame, 70).ok().unwrap());
+            while done < parts.length() {
+                let indices = made(&parts, done);
+                let pieces = parts.settle(done, &palette, indices, 20);
+                done += 1;
+                packed.extend((packed.len()..pieces).map(|i| pack(&mut parts, i)).collect::<Vec<_>>());
+            }
+        }
+        assert!(whole.write(expected.into_iter()) == parts.write(packed.into_iter()));
     }
 
     #[test]
