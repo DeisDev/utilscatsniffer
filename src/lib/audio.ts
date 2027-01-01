@@ -70,7 +70,6 @@ export async function convertAudio(original: File, options: AudioOptions, range:
     const extra = withFfmpeg[options.format];
     if (!extra) return withTags(await audioPool.call('convert', [file, file.name, options, range, rate, ''], call));
     if (options.format === 'm4a') {
-      // The browser's encoder takes the samples as they come, and needs no ffmpeg.
       const quick = await audioPool.call('encodeAac', [file, file.name, options, range, rate], call);
       if (quick) return withTags(quick);
     }

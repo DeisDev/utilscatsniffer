@@ -1,4 +1,12 @@
-import { loadMedia } from '../lib/media';
+/**
+ * The encoder that comes with the site. Browsers run their own ones one after the other, and
+ * many have none or only a few bit rates, while several of these share the work.
+ */
+export async function loadAac() {
+  const [media, { registerAacEncoder }] = await Promise.all([import('mediabunny'), import('@mediabunny/aac-encoder')]);
+  registerAacEncoder();
+  return media;
+}
 
 /** Samples per frame, and frames per piece. */
 const frame = 1024;
@@ -20,7 +28,7 @@ interface Piece {
 }
 
 async function start(rate: number, channels: number, bitrate: number) {
-  const { AudioSample, AudioSampleSource, Mp4OutputFormat, NullTarget, Output, Quality } = await loadMedia();
+  const { AudioSample, AudioSampleSource, Mp4OutputFormat, NullTarget, Output, Quality } = await loadAac();
   let packets: Uint8Array[] = [];
   /** Frames given to the encoder so far. */
   let given = 0;
@@ -44,8 +52,9 @@ async function start(rate: number, channels: number, bitrate: number) {
   return {
     settings: `${rate} ${channels} ${bitrate}`,
     config: () => config!,
-    async add(samples: Float32Array[], last: boolean): Promise<Uint8Array[]> {
-      packets = [];
+    /** Without overlap, all pieces go through one encoder, and it gives the packets it has so far. */
+    async add(samples: Float32Array[], last: boolean, overlap: boolean): Promise<Uint8Array[]> {
+      if (overlap) packets = [];
       const length = samples[0]!.length;
       for (let from = 0; from < length; from += 64 * frame) {
         const size = Math.min(64 * frame, length - from);
@@ -60,6 +69,11 @@ async function start(rate: number, channels: number, bitrate: number) {
       }
       const frames = length / frame;
       given += frames;
+      if (!overlap) {
+        const ready = packets;
+        packets = [];
+        return ready;
+      }
       const wanted = frames - tailFrames + seamFrames;
       if (packets.length < wanted) await new Promise<void>((resolve) => (onPacket = () => packets.length >= wanted && resolve()));
       late = frames - packets.length;
@@ -72,13 +86,13 @@ async function start(rate: number, channels: number, bitrate: number) {
 /** Goes from piece to piece, because every encoder is a worker with memory of its own. */
 let encoder: Awaited<ReturnType<typeof start>> | undefined;
 
-export async function encodeAacPiece(samples: Float32Array[], rate: number, bitrate: number, first: boolean, last: boolean): Promise<Piece> {
+export async function encodeAacPiece(samples: Float32Array[], rate: number, bitrate: number, first: boolean, last: boolean, overlap: boolean): Promise<Piece> {
   if (first || encoder?.settings !== `${rate} ${samples.length} ${bitrate}`) {
     encoder?.close();
     encoder = undefined;
   }
   const current = (encoder ??= await start(rate, samples.length, bitrate));
-  const made = await current.add(samples, last);
+  const made = await current.add(samples, last, overlap);
   if (last) encoder = undefined;
   const data = new Uint8Array(made.reduce((sum, { length }) => sum + length, 0));
   let at = 0;
@@ -90,7 +104,7 @@ export async function encodeAacPiece(samples: Float32Array[], rate: number, bitr
   return { data, sizes: Uint32Array.from(made, ({ length }) => length), codec, description: (description as Uint8Array<ArrayBuffer>).slice() };
 }
 
-function split({ data, sizes }: Piece): Uint8Array[] {
+export function packetsOf({ data, sizes }: Piece): Uint8Array[] {
   let at = 0;
   return Array.from(sizes, (size) => data.subarray(at, (at += size)));
 }
@@ -110,11 +124,11 @@ function windowOf(packet: Uint8Array): number | undefined {
 export function* joinAac(pieces: Piece[]): Generator<Uint8Array> {
   let from = 0;
   for (const [i, piece] of pieces.entries()) {
-    const packets = split(piece);
+    const packets = packetsOf(piece);
     const next = pieces[i + 1];
     if (!next) return yield* packets.slice(from);
     const first = i ? leadFrames : 0;
-    const following = split(next);
+    const following = packetsOf(next);
     // The frames around the end of a piece exist twice. Both have to agree on one of them.
     const shared = Array.from({ length: seamFrames }, (_, n) => n).find((n) => {
       const window = windowOf(packets[first + pieceFrames + n]!);

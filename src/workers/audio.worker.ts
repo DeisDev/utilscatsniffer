@@ -3,11 +3,10 @@ import mp3Url from 'wasm-media-encoders/wasm/mp3?url';
 import oggUrl from 'wasm-media-encoders/wasm/ogg?url';
 import { audioMime, type AudioAnalysis, type AudioDetails, type AudioOptions, type AudioResult, type Range } from '../lib/audio-options';
 import { extension } from '../lib/files';
-import { loadMedia, ownAac } from '../lib/media';
 import { CodedError, serve, type Context } from '../lib/rpc';
 import initAudio, * as rust from '../wasm/audio/audio.js';
 import wasmUrl from '../wasm/audio/audio_bg.wasm?url';
-import { aacDelay, aacPiece, joinAac } from './aac';
+import { aacDelay, aacPiece, joinAac, loadAac, packetsOf } from './aac';
 import { runWhile } from './crew';
 import { free } from './free';
 import { frameLength, joinMp3, Mp3Header, mp3Rate, type Mp3Settings } from './mp3';
@@ -307,61 +306,42 @@ async function encodeC(context: Context, blob: Blob, ext: string, options: Audio
   }
 }
 
-/** Encodes with the browser. Gives nothing where it cannot do these settings. */
+/** Gives nothing where the encoder cannot do these settings. */
 async function encodeAac(context: Context, blob: Blob, ext: string, bitrate: number, settings: rust.Settings, split = true): Promise<Encoded | undefined> {
-  // The encoder of Windows quietly changes any other rate to one of these.
-  if (![96, 128, 160, 192].includes(bitrate) || typeof AudioEncoder === 'undefined') return undefined;
-  const { AudioSample, AudioSampleSource, BufferTarget, canEncodeAudio, EncodedAudioPacketSource, EncodedPacket, Mp4OutputFormat, Output, Quality } = await loadMedia();
-  const quality = new Quality({ bitrate: bitrate * 1000 });
+  const { BufferTarget, canEncodeAudio, EncodedAudioPacketSource, EncodedPacket, Mp4OutputFormat, Output, Quality } = await loadAac();
   const job = new rust.AudioJob(source(blob), ext, 'pcm', 0, settings);
-  const target = new BufferTarget();
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
   try {
     const { rate, channels } = job;
-    if (!(await canEncodeAudio('aac', { numberOfChannels: channels, sampleRate: rate, quality }))) return undefined;
-    // Browsers run their own encoders one after the other, so only the one that comes with the site gains from more cores.
-    const lanes = split && ownAac ? lanesFor(context, blob, ext) : 1;
-    if (lanes > 1) {
-      const cut = cutter(job, aacPiece.keep, aacPiece.lead, aacPiece.tail);
-      const made = await runWhile(
-        'encodeAacPiece',
-        async () => {
-          const piece = cut.next();
-          return piece && [piece.samples, rate, bitrate * 1000, !piece.lead, piece.last];
-        },
-        { lanes, give: true, onDone: () => context.progress(job.progress) },
-      );
-      const packets = new EncodedAudioPacketSource('aac');
-      output.addAudioTrack(packets);
-      await output.start();
-      const { codec, description } = made[0]!;
-      const meta = { decoderConfig: { codec, description, numberOfChannels: channels, sampleRate: rate } };
-      let count = 0;
-      for (const packet of joinAac(made)) await packets.add(new EncodedPacket(packet, 'key', (count++ * 1024 - aacDelay) / rate, 1024 / rate), meta);
-      await output.finalize();
-      return { blob: new Blob([target.buffer!]), rate, channels, clipped: job.clipped };
+    if (!(await canEncodeAudio('aac', { numberOfChannels: channels, sampleRate: rate, quality: new Quality({ bitrate: bitrate * 1000 }) }))) return undefined;
+    const lanes = split ? lanesFor(context, blob, ext) : 1;
+    const overlap = lanes > 1;
+    const cut = cutter(job, aacPiece.keep, overlap ? aacPiece.lead : 0, overlap ? aacPiece.tail : 0);
+    let count = 0;
+    const made = await runWhile(
+      'encodeAacPiece',
+      async () => {
+        const piece = cut.next();
+        return piece && [piece.samples, rate, bitrate * 1000, !count++, piece.last, overlap];
+      },
+      { lanes, give: true, onDone: () => context.progress(job.progress) },
+    );
+    let packets;
+    try {
+      packets = overlap ? [...joinAac(made)] : made.flatMap(packetsOf);
+    } catch {
+      // Rarely pieces do not fit together, and then it only works in one go.
+      return await encodeAac(context, blob, ext, bitrate, settings, false);
     }
-    const sound = new AudioSampleSource({ codec: 'aac', quality });
+    const target = new BufferTarget();
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+    const sound = new EncodedAudioPacketSource('aac');
     output.addAudioTrack(sound);
     await output.start();
-    let total = 0;
-    while (job.step()) {
-      const planes = Array.from({ length: channels }, (_, i) => job.channel(i));
-      const length = planes[0]!.length;
-      if (!length) continue;
-      const data = new Float32Array(length * channels);
-      planes.forEach((plane, i) => data.set(plane, i * length));
-      using sample = new AudioSample({ data, format: 'f32-planar', numberOfChannels: channels, sampleRate: rate, timestamp: total / rate });
-      total += length;
-      await sound.add(sample);
-      context.progress(job.progress);
-    }
+    const { codec, description } = made[0]!;
+    const meta = { decoderConfig: { codec, description, numberOfChannels: channels, sampleRate: rate } };
+    for (const [i, packet] of packets.entries()) await sound.add(new EncodedPacket(packet, 'key', (i * 1024 - aacDelay) / rate, 1024 / rate), meta);
     await output.finalize();
     return { blob: new Blob([target.buffer!]), rate, channels, clipped: job.clipped };
-  } catch {
-    await output.cancel().catch(() => {});
-    // Rarely pieces do not fit together, and then it only works in one go.
-    return split && ownAac ? encodeAac(context, blob, ext, bitrate, settings, false) : undefined;
   } finally {
     job.free();
   }
