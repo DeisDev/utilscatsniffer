@@ -1,6 +1,7 @@
 /** Puts recordings one after the other. */
 import { audioPool, convertAudio, readable } from './audio';
 import { audioDefaults, audioExtension, type AudioFormat } from './audio-options';
+import { onCard } from './encoder-watch';
 import { loadVideoMedia } from './media';
 import { mobile } from './memory';
 import { CodedError } from './rpc';
@@ -79,7 +80,7 @@ export async function joinVideo(files: File[], format: Exclude<VideoFormat, 'web
   const { averagePacketRate } = await track.computePacketStats(100);
   const frameRate = Math.min(60, Math.round(averagePacketRate * 1000) / 1000 || 30);
   const wanted = new media.Quality({ quantizer: Math.round(41 - quality * 0.23), bitrate: Math.round(width * height * frameRate * 0.02 * Math.exp((quality / 100) * 2.4)) });
-  const hardwareAcceleration = (await media.canEncodeVideo('avc', { width, height, quality: wanted, hardwareAcceleration: 'prefer-hardware' })) ? 'prefer-hardware' : 'no-preference';
+  const hardwareAcceleration = (await onCard(() => media.canEncodeVideo('avc', { width, height, quality: wanted, hardwareAcceleration: 'prefer-hardware' }))) ? 'prefer-hardware' : 'no-preference';
 
   // Every file becomes one with the same format first. Those then fit together without encoding again.
   const pieces: { file: Blob; remove?: () => unknown }[] = [];

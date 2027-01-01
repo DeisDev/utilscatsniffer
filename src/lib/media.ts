@@ -1,4 +1,5 @@
 import { correctColors } from './encoder-colors';
+import { watchEncoder } from './encoder-watch';
 
 type Media = typeof import('mediabunny');
 
@@ -21,6 +22,6 @@ let colors: Promise<void> | undefined;
 
 /** The same, for writing videos. */
 export async function loadVideoMedia(): Promise<Media> {
-  await (colors ??= correctColors());
+  await (colors ??= correctColors().then(watchEncoder));
   return loadMedia();
 }

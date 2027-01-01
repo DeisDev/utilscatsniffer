@@ -1,4 +1,5 @@
 import type { MediaDetails } from './ffmpeg';
+import { card, onCard } from './encoder-watch';
 import { loadVideoMedia } from './media';
 import { mobile, trackWork } from './memory';
 import { CodedError } from './rpc';
@@ -105,7 +106,7 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
   // Only the browser can draw into the frames.
   const drawn = !!range.subtitles;
   if (drawn || options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
-    const onCard = async (run: typeof withBrowser) => {
+    const quickly = async (run: typeof withBrowser) => {
       // Graphics cards spend far too much on grain. Newer formats than H.264 do need more room here.
       const newer = details.video !== 'avc' && details.video !== 'h264';
       const original = file.size * Math.min(1, planned.duration / details.duration) * (newer ? 1.5 : 1);
@@ -120,13 +121,25 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
       limit();
       return encode(run);
     };
+    const withFallback = async (run: typeof withBrowser) => {
+      const before = { ...planned };
+      const failedBefore = card.failed;
+      try {
+        return await quickly(run);
+      } catch (error) {
+        if (failedBefore || !card.failed || call.signal?.aborted) throw error;
+        // The browser's encoder on the processor is still faster than ffmpeg.
+        Object.assign(planned, before);
+        return await quickly(run);
+      }
+    };
     try {
       try {
-        blob = await onCard(withBrowser);
+        blob = await withFallback(withBrowser);
       } catch (error) {
         // Old formats are read by ffmpeg, which is the smaller part of the work.
         if (!(crossOriginIsolated && error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
-        blob = await onCard(withDecoder);
+        blob = await withFallback(withDecoder);
       }
     } catch (error) {
       // Not every graphics card writes every video, and only ffmpeg always does.
@@ -329,8 +342,8 @@ async function encodingFor(media: Media, options: VideoOptions, { width, height,
   // A fixed quality spends bits where the picture needs them. Cards without it get an average rate.
   const steady = new media.Quality({ quantizer: Math.round(webm ? 58 - options.quality * 0.3 : 41 - options.quality * 0.23), bitrate });
   const quality = average ? new media.Quality({ bitrate }) : steady;
-  const onCard = await media.canEncodeVideo(codec, { width, height, quality, hardwareAcceleration: 'prefer-hardware' });
-  const hardwareAcceleration = onCard ? 'prefer-hardware' : 'no-preference';
+  const works = await onCard(() => media.canEncodeVideo(codec, { width, height, quality, hardwareAcceleration: 'prefer-hardware' }));
+  const hardwareAcceleration = works ? 'prefer-hardware' : 'no-preference';
   return { codec, quality, hardwareAcceleration } as const;
 }
 
