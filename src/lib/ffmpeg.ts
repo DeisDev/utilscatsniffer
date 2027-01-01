@@ -106,10 +106,13 @@ async function runNow({ input, name, passes, output, type, duration, signal, onP
   onProgress?.(0);
   const lines: string[] = [];
   let pass = 0;
-  const onLog = ({ message }: { message: string }) => {
-    lines.push(message);
-    if (lines.length > 400) lines.splice(0, 200);
-    const time = /time=\s*(\d+):(\d+):([\d.]+)/.exec(message);
+  const onLog = ({ type, message }: { type: string; message: string }) => {
+    if (type !== 'stdout') {
+      lines.push(message);
+      if (lines.length > 400) lines.splice(0, 200);
+      return;
+    }
+    const time = /^out_time=(\d+):(\d+):([\d.]+)/.exec(message);
     if (time && duration) {
       const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
       onProgress?.(Math.min(1, (pass + Math.min(1, seconds / duration)) / passes.length));
@@ -133,7 +136,8 @@ async function runNow({ input, name, passes, output, type, duration, signal, onP
       try {
         for (; pass < passes.length; pass++) {
           const args = passes[pass]!.map((arg) => (arg === 'INPUT' ? `/in/${safe}` : arg));
-          const code = await ffmpeg.exec(['-hide_banner', '-y', ...args]);
+          // The usual status line has no line break, so it would only arrive at the end.
+          const code = await ffmpeg.exec(['-hide_banner', '-nostats', '-progress', 'pipe:1', '-y', ...args]);
           if (code !== 0 && output) throw new CodedError(failure(lines), lines.slice(-12).join('\n'));
         }
         let blob = new Blob();
