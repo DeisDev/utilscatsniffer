@@ -105,7 +105,7 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
   // Only the browser can draw into the frames.
   const drawn = !!range.subtitles;
   if (drawn || options.engine === 'fast' || (options.engine === 'auto' && (await prefersBrowser(options, planned)))) {
-    try {
+    const onCard = async (run: typeof withBrowser) => {
       // Graphics cards spend far too much on grain. Newer formats than H.264 do need more room here.
       const newer = details.video !== 'avc' && details.video !== 'h264';
       const original = file.size * Math.min(1, planned.duration / details.duration) * (newer ? 1.5 : 1);
@@ -114,14 +114,22 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
         planned.videoBitrate = Math.max(20000, Math.floor((original * 0.9 * 8) / planned.duration - planned.audioBitrate));
       };
       // A look at a few places saves encoding a long video twice. Close calls still get a full try.
-      if (!planned.average && planned.duration > 20 && (await predict(file, details, options, range, planned, call)) > original * 1.2) limit();
-      blob = await encode(withBrowser);
-      if (!planned.average && blob.size > original) {
-        limit();
-        blob = await encode(withBrowser);
+      if (!planned.average && planned.duration > (run === withBrowser ? 20 : 45) && (await predict(run, file, details, options, range, planned, call)) > original * 1.2) limit();
+      const made = await encode(run);
+      if (planned.average || made.size <= original) return made;
+      limit();
+      return encode(run);
+    };
+    try {
+      try {
+        blob = await onCard(withBrowser);
+      } catch (error) {
+        // Old formats are read by ffmpeg, which is the smaller part of the work.
+        if (!(crossOriginIsolated && error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
+        blob = await onCard(withDecoder);
       }
     } catch (error) {
-      // Not every graphics card or browser reads every video, and only ffmpeg reads them all.
+      // Not every graphics card writes every video, and only ffmpeg always does.
       if (drawn && error instanceof CodedError && error.code === 'fastUnsupported') throw new CodedError('burnUnsupported', error.message);
       if (drawn || options.engine === 'fast' || !(error instanceof CodedError && error.code === 'fastUnsupported')) throw error;
     }
@@ -131,13 +139,13 @@ export async function convertVideo(file: File, details: MediaDetails, options: V
 }
 
 /** The size a video would get, judged by three short pieces of it. */
-async function predict(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<number> {
+async function predict(run: typeof withBrowser, file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<number> {
   const length = 1.5;
   const pieces = await Promise.all(
     [0.2, 0.5, 0.8].map((at) => {
       const start = range.start + at * planned.duration;
       const piece = { ...range, start, end: start + length };
-      return withBrowser(file, details, { ...options, audio: 'remove' }, piece, { ...planned, duration: length }, { signal: call.signal });
+      return run(file, details, { ...options, audio: 'remove' }, piece, { ...planned, duration: length }, { signal: call.signal });
     }),
   );
   const perSecond = pieces.reduce((sum, { size }) => sum + size, 0) / (pieces.length * length);
@@ -164,6 +172,8 @@ async function prefersBrowser(options: VideoOptions, { width, height, fps, durat
   });
 }
 
+const turning = ({ rotate }: VideoOptions) => (rotate ? [{ 90: 'transpose=1', 180: 'hflip,vflip', 270: 'transpose=2' }[rotate]] : []);
+
 async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
   const { runFfmpeg } = await import('./ffmpeg');
   const output = `out.${options.format}`;
@@ -176,10 +186,8 @@ async function withFfmpeg(file: File, details: MediaDetails, options: VideoOptio
   if (options.mode === 'copy') {
     passes = [[...input, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', ...sound, ...metadata, ...container, output]];
   } else {
-    const filters = [];
-    if (options.rotate) filters.push({ 90: 'transpose=1', 180: 'hflip,vflip', 270: 'transpose=2' }[options.rotate]);
-    if (options.fps && planned.fps < (details.fps || Infinity)) filters.push(`fps=${planned.fps}`);
-    filters.push(`scale=${planned.width}:${planned.height}:flags=bicubic`, 'setsar=1', 'format=yuv420p');
+    const filters = [...turning(options), `scale=${planned.width}:${planned.height}:flags=bicubic`, 'setsar=1', 'format=yuv420p'];
+    if (options.fps && planned.fps < (details.fps || Infinity)) filters.unshift(`fps=${planned.fps}`);
     const webm = options.format === 'webm';
     const pick = <T>(fast: T, balanced: T, small: T) => ({ fast, balanced, small })[options.effort];
     const codec = webm
@@ -314,30 +322,37 @@ async function withBrowser(file: File, _: MediaDetails, options: VideoOptions, r
   return turn(() => encodeInBrowser(file, options, range, planned, call));
 }
 
-async function encodeInBrowser(file: File, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
-  call.signal?.throwIfAborted();
-  call.onProgress?.(0);
-  const media = await loadMedia();
-  const { width, height, videoBitrate: bitrate } = planned;
+/** The browser's encoder, on the graphics card when there is one that can do it. */
+async function encodingFor(media: Media, options: VideoOptions, { width, height, videoBitrate: bitrate, average }: Plan) {
   const webm = options.format === 'webm';
   const codec = webm ? 'vp9' : 'avc';
   // A fixed quality spends bits where the picture needs them. Cards without it get an average rate.
   const steady = new media.Quality({ quantizer: Math.round(webm ? 58 - options.quality * 0.3 : 41 - options.quality * 0.23), bitrate });
-  const quality = planned.average ? new media.Quality({ bitrate }) : steady;
+  const quality = average ? new media.Quality({ bitrate }) : steady;
   const onCard = await media.canEncodeVideo(codec, { width, height, quality, hardwareAcceleration: 'prefer-hardware' });
   const hardwareAcceleration = onCard ? 'prefer-hardware' : 'no-preference';
+  return { codec, quality, hardwareAcceleration } as const;
+}
+
+async function encodeInBrowser(file: File, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
+  call.signal?.throwIfAborted();
+  call.onProgress?.(0);
+  const media = await loadMedia();
+  const { width, height } = planned;
+  const webm = options.format === 'webm';
+  const encoding = await encodingFor(media, options, planned);
   // Browsers only write AAC at these rates.
   const aac = [96000, 128000, 160000, 192000];
   const sound = planned.audioBitrate || 128000;
   const process = range.subtitles ? (await import('./burn')).subtitleDrawer(range.subtitles, width, height, range.start) : undefined;
-  const out = await outputFor(media, options, ((bitrate + sound) / 8) * planned.duration);
+  const out = await outputFor(media, options, ((planned.videoBitrate + sound) / 8) * planned.duration);
   try {
     using input = new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(file) });
     const conversion = await media.Conversion.init({
       input,
       output: out.output,
       tracks: 'primary',
-      video: { width, height, fit: 'fill', rotate: options.rotate, frameRate: options.fps ? planned.fps : undefined, codec, quality, hardwareAcceleration, forceTranscode: true, process },
+      video: { width, height, fit: 'fill', rotate: options.rotate, frameRate: options.fps ? planned.fps : undefined, ...encoding, forceTranscode: true, process },
       audio:
         options.audio === 'remove'
           ? { discard: true }
@@ -355,4 +370,92 @@ async function encodeInBrowser(file: File, options: VideoOptions, range: VideoEx
     call.signal?.throwIfAborted();
     throw error instanceof CodedError ? error : new CodedError('fastUnsupported', String(error));
   }
+}
+
+/** Lets ffmpeg read the video and the browser write it. */
+async function withDecoder(file: File, details: MediaDetails, options: VideoOptions, range: VideoExtra, planned: Plan, call: VideoCall): Promise<Blob> {
+  return turn(async () => {
+    call.signal?.throwIfAborted();
+    call.onProgress?.(0);
+    const [media, { decodeWithFfmpeg }] = await Promise.all([loadMedia(), import('./ffmpeg')]);
+    const { width, height, fps, duration } = planned;
+    const webm = options.format === 'webm';
+    const encoding = await encodingFor(media, options, planned);
+    if (!(await media.canEncodeVideo(encoding.codec, { width, height, ...encoding }))) throw new CodedError('fastUnsupported');
+    const process = range.subtitles ? (await import('./burn')).subtitleDrawer(range.subtitles, width, height, range.start) : undefined;
+    const hasSound = options.audio !== 'remove' && !!details.audio;
+    const bitrate = planned.audioBitrate || 128000;
+    const out = await outputFor(media, options, ((planned.videoBitrate + (hasSound ? bitrate : 0)) / 8) * duration);
+    const frames = Math.ceil(duration * fps) + 2;
+    const pictures = new media.VideoSampleSource(encoding);
+    out.output.addVideoTrack(pictures, { frameRate: fps, maximumPacketCount: frames });
+
+    /** Adds the sound up to a time, since players want both close together. */
+    let addSound = async (_until: number) => {};
+    let input: InstanceType<Media['Input']> | undefined;
+    const openSound = async (blob: Blob) => {
+      input = new media.Input({ formats: media.ALL_FORMATS, source: new media.BlobSource(blob) });
+      const track = await input.getPrimaryAudioTrack();
+      const codec = await track?.getCodec();
+      if (!track || !codec) return;
+      const source = new media.EncodedAudioPacketSource(codec);
+      out.output.addAudioTrack(source, { maximumPacketCount: (await track.computePacketStats()).packetCount });
+      if (options.keepMetadata) out.output.setMetadataTags(await input.getMetadataTags());
+      const decoderConfig = (await track.getDecoderConfig()) ?? undefined;
+      const packets = new media.EncodedPacketSink(track).packets();
+      let next = await packets.next();
+      addSound = async (until) => {
+        for (; !next.done && next.value.timestamp <= until; next = await packets.next()) await source.add(next.value, { decoderConfig });
+      };
+    };
+
+    const span = [...(range.start ? ['-ss', String(range.start)] : []), '-i', 'INPUT', '-t', duration.toFixed(3)];
+    const soundFile = webm ? 'sound.webm' : 'sound.mp4';
+    const filters = [`fps=${fps}:start_time=0`, ...turning(options), `scale=${width}:${height}:flags=bicubic`, 'format=yuv420p'];
+    // Old files do not say how they store colors, but it goes by their size.
+    const matrix = Math.min(details.width, details.height) >= 720 ? 'bt709' : 'smpte170m';
+    const colorSpace = { primaries: matrix, transfer: matrix, matrix, fullRange: false } as const;
+    try {
+      await decodeWithFfmpeg({
+        input: file,
+        name: file.name,
+        sound: hasSound ? { args: [...span, '-map', '0:a:0', '-c:a', webm ? 'libopus' : 'aac', '-b:a', String(bitrate), '-ac', '2', soundFile], output: soundFile } : undefined,
+        video: [...span, '-map', '0:v:0', '-an', '-sn', '-vf', filters.join(','), '-f', 'rawvideo', 'FRAMES'],
+        size: width * height * 1.5,
+        memory: 200e6 + details.width * details.height * 30 + width * height * 40 + ((hasSound ? bitrate : 0) / 8) * duration * 2,
+        signal: call.signal,
+        onLoading: call.onLoading,
+        onSound: openSound,
+        async onFrame(data, index) {
+          if (!index) await out.output.start();
+          const at = { timestamp: index / fps, duration: 1 / fps };
+          await addSound(at.timestamp + 0.5);
+          using sample = new media.VideoSample(data, {
+            ...at,
+            format: 'I420',
+            codedWidth: width,
+            codedHeight: height,
+            colorSpace,
+          });
+          const drawn = process?.(sample) ?? sample;
+          if (drawn === sample) await pictures.add(sample);
+          else {
+            using changed = new media.VideoSample(drawn as OffscreenCanvas, at);
+            await pictures.add(changed);
+          }
+          call.onProgress?.(Math.min(1, index / frames));
+        },
+      });
+      await addSound(Infinity);
+      await out.output.finalize();
+      return await out.blob();
+    } catch (error) {
+      await out.output.cancel().catch(() => {});
+      out.remove();
+      call.signal?.throwIfAborted();
+      throw error instanceof CodedError && error.code === 'tooLarge' ? error : new CodedError('fastUnsupported', String(error));
+    } finally {
+      input?.dispose();
+    }
+  });
 }

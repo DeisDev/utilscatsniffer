@@ -3,6 +3,7 @@ import singleCore from '@ffmpeg/core?url';
 import threadedCore from '@ffmpeg/core-mt?url';
 import sizes from '../ffmpeg/sizes.json';
 import { downloadParts } from '../workers/download';
+import type { FrameJob } from '../workers/ffmpeg-frames.worker';
 import { budget, mobile, trackWork, type Holder } from './memory';
 import { CodedError } from './rpc';
 
@@ -56,16 +57,20 @@ function unpacked(core: 'single' | 'threaded'): Promise<string> {
   return wasm;
 }
 
-async function load(): Promise<FFmpeg> {
-  if (instance?.loaded) return instance;
-  const ffmpeg = new FFmpeg();
+async function core(): Promise<{ coreURL: string; wasmURL: string }> {
   // Threads need a cross-origin isolated page. The first visit may not be one.
   // They also take a gigabyte right away, which phones do not have.
   const threaded = crossOriginIsolated && !mobile;
-  await ffmpeg.load({
+  return {
     coreURL: new URL(threaded ? threadedCore : singleCore, location.href).href,
     wasmURL: await unpacked(threaded ? 'threaded' : 'single'),
-  });
+  };
+}
+
+async function load(): Promise<FFmpeg> {
+  if (instance?.loaded) return instance;
+  const ffmpeg = new FFmpeg();
+  await ffmpeg.load(await core());
   return (instance = ffmpeg);
 }
 
@@ -76,13 +81,15 @@ export function runFfmpeg(run: Run): Promise<{ blob: Blob; log: string }> {
   return result;
 }
 
-async function execute(run: Run) {
+const execute = (run: Run) => guarded(run.memory, () => runNow(run));
+
+async function guarded<T>(memory = 0, work: () => Promise<T>): Promise<T> {
   const finished = trackWork();
   holder.busy = true;
   try {
     // The threaded build starts with a gigabyte.
-    await reserve(Math.max(run.memory ?? 0, mobile ? 250e6 : 1.1e9));
-    return await runNow(run);
+    await reserve(Math.max(memory, mobile ? 250e6 : 1.1e9));
+    return await work();
   } finally {
     holder.busy = false;
     if (instance) budget.settle();
@@ -117,7 +124,7 @@ async function runNow({ input, name, passes, output, type, duration, signal, onP
   };
   signal?.addEventListener('abort', onAbort, { once: true });
   ffmpeg.on('log', onLog);
-  const safe = `input${/\.[a-z0-9]+$/i.exec(name)?.[0] ?? ''}`;
+  const safe = safeName(name);
   try {
     const work = async () => {
       await ffmpeg.createDir('/in');
@@ -151,6 +158,78 @@ async function runNow({ input, name, passes, output, type, duration, signal, onP
     signal?.removeEventListener('abort', onAbort);
   }
 }
+
+export interface Decoding extends Pick<FrameJob, 'input' | 'sound' | 'video'> {
+  name: string;
+  /** Bytes per frame. */
+  size: number;
+  memory: number;
+  signal?: AbortSignal;
+  onLoading?: (loading: boolean) => void;
+  onSound(sound: Blob): Promise<void>;
+  /** The next frame waits until this is done. */
+  onFrame(frame: Uint8Array<ArrayBuffer>, index: number): Promise<void>;
+}
+
+/** Hands out the sound and then every frame of a video. Needs a cross-origin isolated page. */
+export function decodeWithFfmpeg(run: Decoding): Promise<void> {
+  const result = queue.then(() => {
+    // Another ffmpeg would only wait and keep its memory.
+    unload();
+    budget.drop(holder);
+    return guarded(run.memory, () => decodeNow(run));
+  });
+  queue = result.catch(() => {});
+  return result;
+}
+
+async function decodeNow({ input, name, sound, video, size, signal, onLoading, onSound, onFrame }: Decoding) {
+  signal?.throwIfAborted();
+  onLoading?.(true);
+  const urls = await core().finally(() => onLoading?.(false));
+  const ringStart = 64;
+  const shared = new SharedArrayBuffer(ringStart + size * (mobile ? 4 : 12));
+  const taken = new Int32Array(shared, 0, 1);
+  const ring = new Uint8Array(shared, ringStart);
+  const worker = new Worker(new URL('../workers/ffmpeg-frames.worker.ts', import.meta.url), { type: 'module' });
+  const finished = Promise.withResolvers<void>();
+  const onAbort = () => finished.reject(signal!.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const lines: string[] = [];
+  let work = Promise.resolve();
+  const then = (next: () => Promise<void> | void) => {
+    work = work.then(next);
+    work.catch(finished.reject);
+  };
+  worker.onerror = (event) => finished.reject(new Error(event.message || 'worker failed'));
+  worker.onmessage = ({ data }: MessageEvent<{ log?: string; sound?: Blob; frame?: number; done?: boolean; error?: string }>) => {
+    const { log, sound, frame } = data;
+    if (log !== undefined) {
+      lines.push(log);
+      if (lines.length > 400) lines.splice(0, 200);
+    } else if (sound) then(() => onSound(sound));
+    else if (frame !== undefined) {
+      then(() => {
+        const at = (frame * size) % ring.length;
+        const own = ring.slice(at, at + size);
+        Atomics.add(taken, 0, 1);
+        Atomics.notify(taken, 0);
+        return onFrame(own, frame);
+      });
+    } else if (data.done) then(finished.resolve);
+    else finished.reject(new CodedError(failure(lines), [data.error, ...lines.slice(-12)].join('\n')));
+  };
+  worker.postMessage({ ...urls, input, name: safeName(name), sound, video, size, shared, ringStart } satisfies FrameJob);
+  try {
+    await finished.promise;
+  } finally {
+    worker.terminate();
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Keeps the extension, which helps ffmpeg guess unusual formats. */
+const safeName = (name: string) => `input${/\.[a-z0-9]+$/i.exec(name)?.[0] ?? ''}`;
 
 function failure(lines: string[]): string {
   const text = lines.join('\n');

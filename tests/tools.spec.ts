@@ -155,7 +155,7 @@ test('converts OGG to 24-bit WAV', async ({ page }) => {
 });
 
 /** A WAV file with a tone. */
-function wave(seconds: number, title = ''): Buffer {
+function wave(seconds: number, title = ''): Buffer<ArrayBuffer> {
   const samples = 44100 * seconds;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write('RIFF');
@@ -457,6 +457,22 @@ test('records sound and converts it', async ({ page }) => {
   await page.getByRole('button', { name: 'Convert', exact: true }).click();
   const { bytes } = await download(page, 'Save recording.mp3');
   expect(bytes.length).toBeGreaterThan(20_000);
+});
+
+test('writes an old video with the fast encoder', async ({ page }) => {
+  await open(page, 'video', fixture('old.avi'));
+  await page.locator('summary', { hasText: 'Advanced' }).click();
+  await page.getByLabel('Encoder', { exact: true }).selectOption('fast');
+  await page.getByRole('button', { name: 'Convert', exact: true }).click();
+  const { bytes } = await download(page, 'Save old.mp4');
+  const made = await page.evaluate(async (base64) => {
+    const video = document.createElement('video');
+    video.src = `data:video/mp4;base64,${base64}`;
+    await new Promise((resolve, reject) => ((video.onloadedmetadata = resolve), (video.onerror = reject)));
+    return [video.videoWidth, video.videoHeight, video.duration];
+  }, bytes.toString('base64'));
+  expect(made.slice(0, 2)).toEqual([320, 240]);
+  expect(made[2]).toBeCloseTo(2, 0);
 });
 
 test('draws subtitles into a video', async ({ page }) => {
